@@ -191,7 +191,7 @@ final class BuildJob {
 
     long remainingSeconds() {
         if (step > COMPILE || BuildQueuePolicy.terminal(status)) return -1;
-        long workTime = totalWeight > 0 ? compileMs : elapsedMs;
+        long workTime = totalWeight > 0 && doneWeight > totalWeight / 20 ? compileMs : elapsedMs;
         return (BuildTiming.remaining(estimateMinutes * 60_000L, workTime, doneWeight, totalWeight) + 999) / 1000;
     }
 }

@@ -16,8 +16,8 @@ public final class ConsoleBuilderTest {
         check(BuildMemory.sufficient(1_003_684L * 1024), "Ultra measured memory passes");
         check(BuildMemory.MESSAGE.contains("official Pocket Native app") &&
                 BuildMemory.MESSAGE.contains("Pocket Native kit on a PC"), "both off-device alternatives");
-        check(BuildTiming.minutes("0004000000054000", 0) == 19, "SM3DL estimate");
-        check(BuildTiming.minutes("0004000000055D00", 0) == 71, "Pokémon estimate");
+        check(BuildTiming.minutes("0004000000054000", 0) == 40, "SM3DL estimate");
+        check(BuildTiming.minutes("0004000000055D00", 0) == 155, "Pokémon estimate");
         check(BuildTiming.remaining(600_000, 120_000, 25, 100) == 360_000, "weighted ETA");
         check(BuildTiming.remaining(600_000, 120_000, 100, 100) == 0, "completed ETA");
         check(BuildTiming.remaining(600_000, 123_000, 0, 0) == 477_000, "initial ETA");

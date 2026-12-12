@@ -767,7 +767,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
     if let Some(before) = BEFORE_EXIT.get() {
         before(exit_code);
     }
-    std::process::exit(exit_code);
+    exit_game_process(exit_code);
 }
 
 /// the overlays drawn over the screens, the menu or the status line, then
@@ -833,6 +833,16 @@ fn overlays(overlay: &Option<Arc<Overlay>>, controls: &Option<Arc<Overlay>>) -> 
 /// what a program around the frontend does with the exit code as a game
 /// ends, before the process does: an Android activity finishes with it.
 pub static BEFORE_EXIT: std::sync::OnceLock<fn(i32)> = std::sync::OnceLock::new();
+
+/// Ends a dedicated game process after its caller has saved state and finished the activity.
+pub fn exit_game_process(code: i32) -> ! {
+    #[cfg(target_os = "android")]
+    // SAFETY: this ends the whole process. Bionic's exit would run shared
+    // library destructors while Android's RenderThread can still use the Mali driver.
+    unsafe { libc::_exit(code) }
+    #[cfg(not(target_os = "android"))]
+    std::process::exit(code)
+}
 
 fn presentation_cap(override_cap: Option<u32>, saved: Option<u32>, default_cap: Option<u32>, global: u32) -> u32 {
     override_cap.filter(|cap| matches!(*cap, 20 | 30 | 60))

@@ -43,11 +43,11 @@ fn android_main(app: AndroidApp) {
     let folder = match string_extra(&app, "game") {
         Ok(Some(folder)) => PathBuf::from(folder),
         // started without a game, from a shortcut to this activity
-        _ => std::process::exit(2),
+        _ => pocket_native::exit_game_process(2),
     };
     let code = match string_extra(&app, "code") {
         Ok(Some(path)) => PathBuf::from(path),
-        _ => std::process::exit(2),
+        _ => pocket_native::exit_game_process(2),
     };
     let data = folder.join("data");
     let _ = std::fs::create_dir_all(&data);
@@ -142,7 +142,7 @@ fn android_main(app: AndroidApp) {
         // run only returns when it panicked, it ends the process otherwise
         if game.is_finished() {
             finish(1);
-            std::process::exit(1);
+            pocket_native::exit_game_process(1);
         }
     }
 }
