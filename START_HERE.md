@@ -207,8 +207,7 @@ Building on battery pauses below 20 percent and continues when plugged in.
 The charger keeps the CPU awake during a build. Console builds require at
 least 896 MiB of RAM as reported by Android. The image includes the offline
 compiler. If a game needs keys, put your `aes_keys.txt` in the
-`Android/data/org.andr36oid.pocketnative/files/ROMs` folder on the build's
-storage volume.
+`Pocket Native` folder at the top level of the games card.
 
 A supported phone with at least 4 GB of memory can build with the official
 Pocket Native app. For a phone build, put its `games` folder inside

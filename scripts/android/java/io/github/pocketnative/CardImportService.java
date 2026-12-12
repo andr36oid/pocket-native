@@ -18,9 +18,6 @@ import java.util.List;
 /** Imports user-supplied builds on a worker and keeps the original copies on the card. */
 public final class CardImportService extends IntentService {
     private static final String CHANNEL = "card-import";
-    private static final String[] BUILD_FILES = {"game.3ds", "title.so", "icon.png", "name.txt",
-            "title.hints", "shaders.txt", "sysdata/shared_font.bin", "sysdata/CFL_Res.dat",
-            "sysdata/CFL_Res.placeholder.dat", "vertex/vertex.txt", "data/shaders.txt"};
 
     public CardImportService() {
         super("Pocket Native card import");
@@ -90,27 +87,25 @@ public final class CardImportService extends IntentService {
 
     private void publish(File source, File games, String title) throws IOException {
         File incoming = new File(games, ".card-import-" + title);
-        clear(incoming);
+        Launcher.clearImport(incoming);
         Files.createDirectories(incoming.toPath());
         try {
-            for (String name : BUILD_FILES) {
+            for (String name : Launcher.buildFiles(source)) {
                 File from = new File(source, name);
                 if (Files.isSymbolicLink(from.toPath()) || !from.isFile()) continue;
                 File to = new File(incoming, name);
                 Files.createDirectories(to.getParentFile().toPath());
+                long length = from.length();
                 Files.copy(from.toPath(), to.toPath());
+                if (to.length() != length || from.length() != length) {
+                    throw new IOException("The copy of " + name + " is incomplete");
+                }
             }
             if (Launcher.settle(this, incoming, games)) {
                 getContentResolver().notifyChange(GamesProvider.GAMES, null);
             }
         } finally {
-            clear(incoming);
+            Launcher.clearImport(incoming);
         }
-    }
-
-    private static void clear(File incoming) {
-        for (String name : BUILD_FILES) new File(incoming, name).delete();
-        for (String name : new String[] {"data", "sysdata", "vertex"}) new File(incoming, name).delete();
-        incoming.delete();
     }
 }

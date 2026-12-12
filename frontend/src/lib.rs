@@ -97,11 +97,11 @@ fn apply_power(power: Power) {
 /// runs the frontend with the program's arguments, the ROM first, or
 /// --probe, the ROM and frames. Ends the process when the game is done.
 pub fn run(args: Vec<String>) {
-    run_with_settings(args, None, None);
+    run_with_settings(args, None, None, None);
 }
 
 /// Starts the game with the Android launcher's per-title presentation settings.
-pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, layout: Option<&str>) {
+pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_cap: Option<u32>, layout: Option<&str>) {
     let probing = args.first().is_some_and(|arg| arg == "--probe");
     if probing {
         args.remove(0);
@@ -153,10 +153,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, layout: 
     }
     // the layout this game was left in, over the one used last
     (settings.layout, settings.swapped) = (game.layout.unwrap_or(settings.layout), game.swapped.unwrap_or(settings.swapped));
-    settings.frame_cap = game.frame_cap.unwrap_or(settings.frame_cap);
-    if let Some(cap @ (20 | 30 | 60)) = frame_cap {
-        settings.frame_cap = cap;
-    }
+    settings.frame_cap = presentation_cap(frame_cap, game.frame_cap, default_cap, settings.frame_cap);
     if let Some((layout, swapped)) = layout.and_then(launcher_layout) {
         (settings.layout, settings.swapped) = (layout, swapped);
     }
@@ -458,7 +455,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, layout: 
                 }
                 Action::Resume => {
                     settings::save(&settings_path, &settings);
-                    (game.layout, game.swapped, game.frame_cap) = (Some(settings.layout), Some(settings.swapped), Some(settings.frame_cap));
+                    (game.layout, game.swapped) = (Some(settings.layout), Some(settings.swapped));
                     settings::save(&game_path, &game);
                     (overlay, status, next) = (None, None, Instant::now());
                 }
@@ -764,7 +761,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, layout: 
         std::process::exit(code);
     }
     settings::save(&settings_path, &settings);
-    (game.layout, game.swapped, game.frame_cap) = (Some(settings.layout), Some(settings.swapped), Some(settings.frame_cap));
+    (game.layout, game.swapped) = (Some(settings.layout), Some(settings.swapped));
     settings::save(&game_path, &game);
     system.stop_gpu();
     if let Some(before) = BEFORE_EXIT.get() {
@@ -836,6 +833,13 @@ fn overlays(overlay: &Option<Arc<Overlay>>, controls: &Option<Arc<Overlay>>) -> 
 /// what a program around the frontend does with the exit code as a game
 /// ends, before the process does: an Android activity finishes with it.
 pub static BEFORE_EXIT: std::sync::OnceLock<fn(i32)> = std::sync::OnceLock::new();
+
+fn presentation_cap(override_cap: Option<u32>, saved: Option<u32>, default_cap: Option<u32>, global: u32) -> u32 {
+    override_cap.filter(|cap| matches!(*cap, 20 | 30 | 60))
+        .or(saved)
+        .or(default_cap.filter(|cap| matches!(*cap, 20 | 30 | 60)))
+        .unwrap_or(global)
+}
 
 fn launcher_layout(choice: &str) -> Option<(Layout, bool)> {
     Some(match choice {

@@ -37,6 +37,7 @@ public final class ConsoleBuilder extends Service {
     private static final String TOOLS = "/system/bin/pocket-native";
     private static volatile BuildJob active;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable afterGameStart = this::runNext;
     private PowerManager.WakeLock wake;
     private long started, carried, lastNotice;
 
@@ -125,8 +126,14 @@ public final class ConsoleBuilder extends Service {
     }
 
     private void runNext() {
+        main.removeCallbacks(afterGameStart);
+        long startDelay = Launcher.gameStartDelay();
+        if (startDelay > 0) {
+            main.postDelayed(afterGameStart, startDelay);
+            return;
+        }
         try {
-            if (Launcher.gameProcess(this) == 0) {
+            if (!Launcher.gameBusy(this)) {
                 Battery state = battery(this);
                 BuildJob job;
                 synchronized (BuildQueue.class) {
@@ -159,6 +166,7 @@ public final class ConsoleBuilder extends Service {
     }
 
     @Override public void onDestroy() {
+        main.removeCallbacks(afterGameStart);
         unregisterReceiver(charger);
         holdAwake(false);
         super.onDestroy();
@@ -198,6 +206,7 @@ public final class ConsoleBuilder extends Service {
             }
             job.chooseWork(this);
             volume = job.volume(this);
+            job.checkSpace(volume);
             job.status = "building";
             job.message = "";
             save(job);
@@ -209,17 +218,19 @@ public final class ConsoleBuilder extends Service {
                 advance(job, BuildJob.GENERATE);
             }
             if (job.step == BuildJob.GENERATE) {
+                job.checkSpace(volume);
                 Launcher.unpackProfiles(this);
                 if (!new File(job.work, "prepared.txt").isFile()) {
                     List<String> args = new ArrayList<>(Arrays.asList("console-prepare", job.rom().getPath(),
                             job.work.getPath(), "--kit", new File(getFilesDir(), "titles").getPath()));
-                    File keys = new File(volume, "ROMs/aes_keys.txt");
-                    if (keys.isFile()) args.addAll(Arrays.asList("--keys", keys.getPath()));
+                    File keys = BuildInput.keys(this, job.source, volume);
+                    if (keys != null) args.addAll(Arrays.asList("--keys", keys.getPath()));
                     command(job, args);
                 }
                 advance(job, BuildJob.COMPILE);
             }
             if (job.step == BuildJob.COMPILE) {
+                job.checkSpace(volume);
                 command(job, Arrays.asList("console-compile", job.work.getPath()));
                 advance(job, BuildJob.PACKAGE);
             }
@@ -231,7 +242,8 @@ public final class ConsoleBuilder extends Service {
                 synchronized (BuildQueue.class) {
                     checkRequested(job);
                     if (GameLibrary.find(this, job.titleId) == null &&
-                            !Launcher.settle(this, new File(job.work, "output"), new File(volume, "games"))) {
+                            !Launcher.settle(this, new File(job.work, "output"), new File(volume, "games")) &&
+                            GameLibrary.find(this, job.titleId) == null) {
                         throw new IOException("Could not add the built game to the library");
                     }
                     getContentResolver().notifyChange(GamesProvider.GAMES, null);
@@ -278,8 +290,15 @@ public final class ConsoleBuilder extends Service {
                         cleanJob(this, job);
                         break;
                     default:
-                        job.status = "failed";
-                        job.message = problem.getMessage() == null ? "The build stopped." : problem.getMessage();
+                        if (!job.storageReady(this)) {
+                            job.status = "waiting_for_storage";
+                            job.message = BuildQueue.pauseMessage(job.status);
+                        } else {
+                            job.status = "failed";
+                            String detail = problem.getMessage();
+                            job.message = isOutOfSpace(detail) ? BuildJob.spaceError(128L << 20).getMessage()
+                                    : detail == null ? "The build stopped." : detail;
+                        }
                 }
                 job.elapsedMs = carried + SystemClock.elapsedRealtime() - started;
                 BuildQueue.checkpoint(this, job, true);
@@ -350,16 +369,23 @@ public final class ConsoleBuilder extends Service {
         environment.put("TMPDIR", job.work.getPath());
         Process child = process.start();
         String failure = "The build stopped. Completed files were kept for retry";
+        boolean noSpace = false;
         try (BufferedReader output = new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = output.readLine()) != null) {
                 if (line.startsWith("ERROR\t")) failure = line.substring(6);
+                noSpace |= isOutOfSpace(line);
                 consume(job, line);
             }
-            if (child.waitFor() != 0) throw new IOException(failure);
+            if (child.waitFor() != 0) throw new IOException(noSpace ? "No space left on device" : failure);
         } finally {
             if (child.isAlive()) child.destroyForcibly();
         }
+    }
+
+    private static boolean isOutOfSpace(String text) {
+        return text != null && (text.contains("ENOSPC") ||
+                text.toLowerCase(java.util.Locale.ROOT).contains("no space left on device"));
     }
 
     private void consume(BuildJob job, String line) throws IOException {

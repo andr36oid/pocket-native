@@ -2,6 +2,7 @@ package io.github.pocketnative;
 
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.util.AtomicFile;
 import java.io.File;
 import java.io.FileNotFoundException;
@@ -58,6 +59,12 @@ final class BuildQueue {
                     // The job can still recover its title after its source storage is back.
                 }
             }
+            try {
+                job.decrypt = BuildInput.encrypted(context, job.rom().isFile()
+                        ? Uri.fromFile(job.rom()) : job.source, job.extension);
+            } catch (IOException | SecurityException unavailable) {
+                // Use the conservative space budget until the source can be read.
+            }
             switch (job.status) {
                 case "Complete": job.status = "complete"; job.work = null; break;
                 case "Paused": job.status = "paused"; break;
@@ -96,16 +103,24 @@ final class BuildQueue {
     static synchronized void enqueue(Context context, BuildJob job) throws IOException {
         List<BuildJob> jobs = read(context);
         for (BuildJob other : jobs) {
-            if (!other.sourceTitle.equals(job.sourceTitle)) continue;
-            if (!BuildQueuePolicy.terminal(other.status)) throw new IOException("This game already has a build in the queue");
-            if (other.work != null) throw new IOException("Resume or cancel this game's existing build first");
+            if (other.sourceTitle.equals(job.sourceTitle)) {
+                if (!BuildQueuePolicy.terminal(other.status)) throw new IOException("This game already has a build in the queue");
+                if (other.work != null || "failed".equals(other.status)) {
+                    throw new IOException("Resume or cancel this game's existing build first");
+                }
+            } else if (other.source.equals(job.source) && !"complete".equals(other.status) && !"cancelled".equals(other.status)) {
+                throw new IOException("This file is already used by another build in the queue");
+            }
         }
         context.getContentResolver().takePersistableUriPermission(job.source, Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
-            jobs.removeIf(other -> other.sourceTitle.equals(job.sourceTitle));
+            List<BuildJob> replaced = new ArrayList<>();
+            for (BuildJob other : jobs) if (other.sourceTitle.equals(job.sourceTitle)) replaced.add(other);
+            jobs.removeAll(replaced);
             job.updatedAt = System.currentTimeMillis();
             jobs.add(job);
             publish(context, jobs);
+            for (BuildJob other : replaced) releaseUnused(context, jobs, other.source);
         } catch (IOException error) {
             BuildInput.release(context, job.source);
             throw error;
@@ -131,6 +146,25 @@ final class BuildQueue {
             }
             states.add(job.state());
         }
+        for (int i = 0; i < jobs.size(); i++) {
+            BuildJob job = jobs.get(i);
+            if (BuildQueuePolicy.terminal(job.status)) continue;
+            if ("paused".equals(job.status) || "cancel".equals(job.request)) break;
+            boolean ready = job.storageReady(context);
+            if (!ready && !"waiting_for_storage".equals(job.status)) {
+                job.status = "waiting_for_storage";
+                job.message = pauseMessage(job.status);
+                job.updatedAt = System.currentTimeMillis();
+                changed = true;
+            } else if (ready && "waiting_for_storage".equals(job.status)) {
+                job.status = "queued";
+                job.message = "";
+                job.updatedAt = System.currentTimeMillis();
+                changed = true;
+            }
+            states.set(i, job.state());
+            break;
+        }
         int index = BuildQueuePolicy.next(states, charging, percent);
         if (index < 0 && BuildQueuePolicy.lowBattery(charging, percent)) {
             for (BuildJob job : jobs) {
@@ -149,6 +183,7 @@ final class BuildQueue {
     }
 
     static String pauseMessage(String state) {
+        if ("waiting_for_storage".equals(state)) return "Put the games card back in to continue the build.";
         return "waiting_for_charge".equals(state) ? "Battery below 20 percent - plug in to continue."
                 : "Completed files are saved.";
     }
@@ -204,7 +239,14 @@ final class BuildQueue {
         }
         job.updatedAt = System.currentTimeMillis();
         publish(context, jobs);
-        if ("cancelled".equals(job.status)) BuildInput.release(context, job.source);
+        if ("dismiss".equals(method) || "cancelled".equals(job.status)) releaseUnused(context, jobs, job.source);
+    }
+
+    private static void releaseUnused(Context context, List<BuildJob> jobs, Uri uri) {
+        for (BuildJob job : jobs) {
+            if (job.source.equals(uri) && !"complete".equals(job.status) && !"cancelled".equals(job.status)) return;
+        }
+        BuildInput.release(context, uri);
     }
 
     static synchronized void requestBatteryPause(Context context, String id) throws IOException {

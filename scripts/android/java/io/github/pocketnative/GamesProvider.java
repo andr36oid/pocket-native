@@ -127,6 +127,7 @@ public final class GamesProvider extends ContentProvider {
         if (!ConsoleBuilder.available()) throw new IOException("This image does not include the offline compiler");
         if (GameLibrary.find(context, title) != null) throw new IOException("This game is already in your library");
         BuildJob job = BuildInput.read(context, extras == null ? null : extras.getString("source_uri"), title);
+        job.availableVolume(context);
         BuildQueue.enqueue(context, job);
         result.putString("job_id", job.jobId);
     }
@@ -149,7 +150,7 @@ public final class GamesProvider extends ContentProvider {
                             : "Charger disconnected - building pauses below 20 percent and continues when plugged in.\n\n") +
                     "A supported phone with at least 4 GB of memory can build much faster with the official Pocket Native app. " +
                     "A PC can build much faster with the Pocket Native kit.\n\n" + BuildMemory.importHelp() +
-                    "\n\nFor encrypted games, place your aes_keys.txt in the ROMs folder on the build's storage volume.";
+                    "\n\n" + BuildInput.KEYS_NOTICE;
         }
         result.putBoolean("build_allowed", memory && tools);
         result.putString("notice", label + "\n\n" + notice);

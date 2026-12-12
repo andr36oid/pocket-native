@@ -210,6 +210,26 @@ fn run_child(mut command: Command, work: &Path, label: &str) -> Result<libc::c_l
             Ok(())
         });
     }
+    let mut peak = 0;
+    for attempt in 0..=2 {
+        stop_if_paused(work)?;
+        let (status, rss) = wait_child(&mut command, work, label)?;
+        peak = peak.max(rss);
+        if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
+            return Ok(peak);
+        }
+        if !libc::WIFSIGNALED(status) || libc::WTERMSIG(status) != libc::SIGKILL {
+            return Err(format!("{label} failed. Completed files were kept for retry"));
+        }
+        if attempt < 2 {
+            println!("Retrying {label} after the compiler process was killed");
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+    Err(format!("Android kept stopping {label} - resume to retry. Completed files were kept"))
+}
+
+fn wait_child(command: &mut Command, work: &Path, label: &str) -> Result<(libc::c_int, libc::c_long), String> {
     let mut child = command.spawn().map_err(|why| format!("Starting {label}, {why}"))?;
     let pid = child.id() as libc::pid_t;
     let mut status = 0;
@@ -236,10 +256,7 @@ fn run_child(mut command: Command, work: &Path, label: &str) -> Result<libc::c_l
     if paused {
         return Err(PAUSED.into());
     }
-    if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
-        return Err(format!("{label} failed. Completed files were kept for retry"));
-    }
-    Ok(usage.ru_maxrss)
+    Ok((status, usage.ru_maxrss))
 }
 
 fn progress(done: usize, total: usize, completed: u64, weight: u64) {
@@ -285,4 +302,23 @@ fn elf(path: &Path, shared: bool) -> bool {
 
 fn error(why: impl std::fmt::Display) -> String {
     why.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_the_same_command_after_sigkill() {
+        let work = std::env::temp_dir().join(format!("pocket-native-kill-{}", std::process::id()));
+        fs::create_dir(&work).unwrap();
+        let marker = work.join("started");
+        let mut command = Command::new("sh");
+        command.args(["-c", r#"if [ ! -e "$1" ]; then : > "$1"; kill -KILL "$$"; fi"#, "test"]);
+        command.arg(&marker);
+        let result = run_child(command, &work, "test compiler");
+        fs::remove_file(marker).unwrap();
+        fs::remove_dir(work).unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
 }

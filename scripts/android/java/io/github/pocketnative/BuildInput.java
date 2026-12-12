@@ -4,16 +4,24 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Environment;
 import android.os.ParcelFileDescriptor;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.provider.OpenableColumns;
+import java.io.File;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.util.List;
 import java.util.Locale;
 
 final class BuildInput {
+    static final String KEYS_NOTICE = "For encrypted games, put your aes_keys.txt in the Pocket Native folder at the top level of the games card.";
+
     private BuildInput() {}
 
-    static BuildJob read(Context context, String input, String title) throws IOException {
-        Uri uri = Uri.parse(input == null ? "" : input);
+    static BuildJob read(Context context, String source, String title) throws IOException {
+        Uri uri = Uri.parse(source == null ? "" : source);
         if (!"content".equals(uri.getScheme()) || !"org.andr36oid.yasaburo.files".equals(uri.getAuthority())) {
             throw new IOException("Choose a 3DS game in Yasaburo");
         }
@@ -32,17 +40,80 @@ final class BuildInput {
         if (!".cia".equals(extension) && !".cci".equals(extension) && !".3ds".equals(extension)) {
             throw new IOException("Choose a .3ds, .cci or .cia game");
         }
-        if (!title.equals(title(context, uri, extension))) throw new IOException("The selected game's title ID changed");
-        return BuildJob.create(uri, name, extension, size, title);
+        try (ParcelFileDescriptor.AutoCloseInputStream input = open(context, uri)) {
+            FileChannel file = input.getChannel();
+            if (!title.equals(title(file, extension))) throw new IOException("The selected game's title ID changed");
+            long bytes = file.size();
+            if (bytes <= 0 || (size > 0 && size != bytes)) throw new IOException("The original game's size changed");
+            BuildJob job = BuildJob.create(uri, name, extension, bytes, title);
+            job.decrypt = ".cia".equals(extension) || GameLibrary.cartridgeEncrypted(file);
+            return job;
+        }
     }
 
     static String title(Context context, Uri uri, String extension) throws IOException {
+        try (ParcelFileDescriptor.AutoCloseInputStream input = open(context, uri)) {
+            return title(input.getChannel(), extension);
+        }
+    }
+
+    static boolean encrypted(Context context, Uri uri, String extension) throws IOException {
+        if (".cia".equals(extension)) return true;
+        try (ParcelFileDescriptor.AutoCloseInputStream input = open(context, uri)) {
+            return GameLibrary.cartridgeEncrypted(input.getChannel());
+        }
+    }
+
+    private static String title(FileChannel file, String extension) throws IOException {
+        return ".cia".equals(extension) ? GameLibrary.ciaTitleId(file) : GameLibrary.titleId(file, false);
+    }
+
+    private static ParcelFileDescriptor.AutoCloseInputStream open(Context context, Uri uri) throws IOException {
         ParcelFileDescriptor descriptor = context.getContentResolver().openFileDescriptor(uri, "r");
         if (descriptor == null) throw new IOException("The original game could not be opened");
-        try (ParcelFileDescriptor.AutoCloseInputStream input = new ParcelFileDescriptor.AutoCloseInputStream(descriptor)) {
-            return ".cia".equals(extension) ? GameLibrary.ciaTitleId(input.getChannel())
-                    : GameLibrary.titleId(input.getChannel(), false);
+        return new ParcelFileDescriptor.AutoCloseInputStream(descriptor);
+    }
+
+    static File keysOnCard(File root) {
+        if (root == null) return null;
+        File keys = new File(root, "Pocket Native/aes_keys.txt");
+        return keys.isFile() && keys.canRead() ? keys : null;
+    }
+
+    static File keys(Context context, Uri source, File workVolume) {
+        StorageManager storage = context.getSystemService(StorageManager.class);
+        File original = sourcePath(source);
+        StorageVolume originalVolume = original == null ? null : storage.getStorageVolume(original);
+        if (originalVolume != null && originalVolume.isRemovable()) {
+            File keys = keysOnCard(originalVolume.getDirectory());
+            if (keys != null) return keys;
         }
+        for (StorageVolume volume : storage.getStorageVolumes()) {
+            if (!volume.isRemovable() || !Environment.MEDIA_MOUNTED.equals(volume.getState())) continue;
+            File keys = keysOnCard(volume.getDirectory());
+            if (keys != null) return keys;
+        }
+        File legacy = new File(workVolume, "ROMs/aes_keys.txt");
+        return legacy.isFile() && legacy.canRead() ? legacy : null;
+    }
+
+    static boolean sourceCardMissing(Uri uri) {
+        File file = sourcePath(uri);
+        if (file == null) return false;
+        File root = file;
+        while (root.getParentFile() != null && !"/storage".equals(root.getParent())) root = root.getParentFile();
+        return "/storage".equals(root.getParent()) && !root.getName().equals("emulated")
+                && !root.getName().equals("self") && !Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(root))
+                && !Environment.MEDIA_MOUNTED_READ_ONLY.equals(Environment.getExternalStorageState(root));
+    }
+
+    private static File sourcePath(Uri uri) {
+        if ("file".equals(uri.getScheme()) && uri.getPath() != null) return new File(uri.getPath());
+        List<String> path = uri.getPathSegments();
+        if ("org.andr36oid.yasaburo.files".equals(uri.getAuthority()) && path.size() == 2 && "f".equals(path.get(0))) {
+            return new File(path.get(1));
+        }
+        return null;
     }
 
     static void release(Context context, Uri uri) {

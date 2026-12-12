@@ -98,9 +98,10 @@ fn android_main(app: AndroidApp) {
     }
     let rom = folder.join("game.3ds").to_string_lossy().into_owned();
     let cap = string_extra(&app, "launcher_frame_cap").ok().flatten().and_then(|value| value.parse().ok());
+    let default_cap = string_extra(&app, "launcher_default_frame_cap").ok().flatten().and_then(|value| value.parse().ok());
     let layout = string_extra(&app, "launcher_screen_layout").ok().flatten();
     let game = std::thread::Builder::new().name("game".into()).spawn(move || {
-        pocket_native::run_with_settings(vec![rom], cap, layout.as_deref())
+        pocket_native::run_with_settings(vec![rom], cap, default_cap, layout.as_deref())
     }).expect("a thread for the game");
 
     let mut window = Some(window);

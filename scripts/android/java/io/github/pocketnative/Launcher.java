@@ -23,6 +23,7 @@ import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.util.TypedValue;
 import android.view.Display;
@@ -49,7 +50,9 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -72,6 +75,7 @@ public class Launcher extends Activity {
     private static final int ADD_PACK = 2;
     static final String PLAY_GAME = "org.andr36oid.pocketnative.PLAY";
     static final String TITLE_ID = "title_id";
+    private static long gameStartingUntil;
 
     private final List<File> games = new ArrayList<>();
     private GameList list;
@@ -424,6 +428,20 @@ public class Launcher extends Activity {
         return 0;
     }
 
+    static boolean gameBusy(Context context) {
+        return gameStartDelay() > 0 || gameProcess(context) != 0;
+    }
+
+    static long gameStartDelay() {
+        return Math.max(0, gameStartingUntil - SystemClock.elapsedRealtime());
+    }
+
+    static void noteGameStart() {
+        // The build service and this activity share a main thread. Cover the
+        // gap before Android reports the separate game process.
+        gameStartingUntil = SystemClock.elapsedRealtime() + 5_000;
+    }
+
     /**
      * the game in a task of its own on the main display, wherever the
      * launcher was opened, its second screen going on the other one: Cocoon
@@ -437,12 +455,15 @@ public class Launcher extends Activity {
         intent.putExtra("orientation", prefs().getString("orientation", "auto"));
         if (fresh) {
             String title = folder.getName();
-            intent.putExtra("launcher_frame_cap", Integer.toString(TitleSettings.effectiveCap(this, title)));
+            int cap = TitleSettings.cap(this, title);
+            if (cap != 0) intent.putExtra("launcher_frame_cap", Integer.toString(cap));
+            intent.putExtra("launcher_default_frame_cap", Integer.toString(TitleSettings.defaultCap(title)));
             intent.putExtra("launcher_screen_layout", TitleSettings.layout(this, title));
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | (fresh ? Intent.FLAG_ACTIVITY_CLEAR_TASK : 0));
         ActivityOptions options = ActivityOptions.makeBasic();
         options.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
+        if (fresh) noteGameStart();
         startActivity(intent, options.toBundle());
     }
 
@@ -461,10 +482,8 @@ public class Launcher extends Activity {
                 }
             }
             runOnUiThread(() -> {
-                if (gameProcess(this) == 0 && folder.equals(GameLibrary.find(this, folder.getName()))) {
-                    start(folder, true);
-                }
-                finish();
+                if (gameProcess(this) == 0) play(folder);
+                else finish();
             });
         }).start();
     }
@@ -628,21 +647,25 @@ public class Launcher extends Activity {
                 }
             }
             File incoming = incoming();
-            copy(open(tree, rom.id), new File(incoming, "game.3ds"), "game.3ds", rom.size, progress);
-            copy(open(tree, code.id), new File(incoming, "title.so"), "title.so", code.size, progress);
-            if (font != null) {
-                copy(open(tree, font.id), new File(new File(incoming, "sysdata"), "shared_font.bin"), "system font", font.size, progress);
-            }
-            for (Document document : game) {
-                if (document.name.matches("vertex/(vertex\\.txt|precache\\.txt|[0-9A-Fa-f]+\\.pica)")) {
-                    copy(open(tree, document.id), new File(incoming, document.name), "the game's shader list", document.size, progress);
+            try {
+                copy(open(tree, rom.id), new File(incoming, "game.3ds"), "game.3ds", rom.size, progress);
+                copy(open(tree, code.id), new File(incoming, "title.so"), "title.so", code.size, progress);
+                if (font != null) {
+                    copy(open(tree, font.id), new File(new File(incoming, "sysdata"), "shared_font.bin"), "system font", font.size, progress);
                 }
-            }
-            for (Document parts : mii) {
-                copy(open(tree, parts.id), new File(new File(incoming, "sysdata"), parts.name), "Mii parts", parts.size, progress);
-            }
-            if (settle(this, incoming, incoming.getParentFile())) {
-                count++;
+                for (Document document : game) {
+                    if (document.name.matches("vertex/(vertex\\.txt|precache\\.txt|[0-9A-Fa-f]+\\.pica)")) {
+                        copy(open(tree, document.id), new File(incoming, document.name), "the game's shader list", document.size, progress);
+                    }
+                }
+                for (Document parts : mii) {
+                    copy(open(tree, parts.id), new File(new File(incoming, "sysdata"), parts.name), "Mii parts", parts.size, progress);
+                }
+                if (settle(this, incoming, incoming.getParentFile())) {
+                    count++;
+                }
+            } finally {
+                clearImport(incoming);
             }
         }
         return count;
@@ -694,33 +717,37 @@ public class Launcher extends Activity {
      * title.so, sysdata/shared_font.bin and vertex/, in any folder inside it.
      */
     private int importPack(Uri uri, Progress progress) throws IOException {
-        InputStream raw = getContentResolver().openInputStream(uri);
-        if (raw == null) {
-            throw new IOException("could not open it");
-        }
         File incoming = incoming();
-        boolean rom = false, code = false;
-        try (ZipInputStream zip = new ZipInputStream(raw)) {
-            ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
-                String name = new File(entry.getName()).getName();
-                if ("game.3ds".equals(name)) {
-                    copy(zip, new File(incoming, name), name, entry.getSize(), progress);
-                    rom = true;
-                } else if ("title.so".equals(name)) {
-                    copy(zip, new File(incoming, name), name, entry.getSize(), progress);
-                    code = true;
-                } else if ("shared_font.bin".equals(name)) {
-                    copy(zip, new File(new File(incoming, "sysdata"), name), "system font", entry.getSize(), progress);
-                } else if (entry.getName().contains("/vertex/")
-                        && name.matches("vertex\\.txt|precache\\.txt|[0-9A-Fa-f]+\\.pica") && !entry.isDirectory()) {
-                    copy(zip, new File(new File(incoming, "vertex"), name), "the game's shader list", entry.getSize(), progress);
-                } else if (miiParts(name)) {
-                    copy(zip, new File(new File(incoming, "sysdata"), name), "Mii parts", entry.getSize(), progress);
+        try {
+            InputStream raw = getContentResolver().openInputStream(uri);
+            if (raw == null) {
+                throw new IOException("could not open it");
+            }
+            boolean rom = false, code = false;
+            try (ZipInputStream zip = new ZipInputStream(raw)) {
+                ZipEntry entry;
+                while ((entry = zip.getNextEntry()) != null) {
+                    String name = new File(entry.getName()).getName();
+                    if ("game.3ds".equals(name)) {
+                        copy(zip, new File(incoming, name), name, entry.getSize(), progress);
+                        rom = true;
+                    } else if ("title.so".equals(name)) {
+                        copy(zip, new File(incoming, name), name, entry.getSize(), progress);
+                        code = true;
+                    } else if ("shared_font.bin".equals(name)) {
+                        copy(zip, new File(new File(incoming, "sysdata"), name), "system font", entry.getSize(), progress);
+                    } else if (entry.getName().contains("/vertex/")
+                            && name.matches("vertex\\.txt|precache\\.txt|[0-9A-Fa-f]+\\.pica") && !entry.isDirectory()) {
+                        copy(zip, new File(new File(incoming, "vertex"), name), "the game's shader list", entry.getSize(), progress);
+                    } else if (miiParts(name)) {
+                        copy(zip, new File(new File(incoming, "sysdata"), name), "Mii parts", entry.getSize(), progress);
+                    }
                 }
             }
+            return rom && code && settle(this, incoming, incoming.getParentFile()) ? 1 : 0;
+        } finally {
+            clearImport(incoming);
         }
-        return rom && code && settle(this, incoming, incoming.getParentFile()) ? 1 : 0;
     }
 
     /** the Mii parts the kit puts beside the system font, experimental. */
@@ -743,30 +770,81 @@ public class Launcher extends Activity {
         synchronized (GameLibrary.class) {
             File rom = new File(incoming, "game.3ds");
             String id = GameLibrary.titleId(rom);
+            if (GameLibrary.find(context, id) != null) return false;
             File folder = new File(games, id);
-            if (GameLibrary.find(context, id) != null || folder.exists()) {
-                return false;
+            if (!folder.exists()) {
+                for (File volume : GameLibrary.volumes(context)) {
+                    File previous = new File(new File(volume, "games"), id);
+                    if (previous.isDirectory()) {
+                        folder = previous;
+                        break;
+                    }
+                }
             }
+            if (Files.isSymbolicLink(folder.toPath())) throw new IOException("The game's folder is a link");
             File source = new File(incoming, "title.so");
             GameLibrary.checkCode(source);
-            Files.createDirectories(games.toPath());
+            Files.createDirectories(folder.getParentFile().toPath());
             File code = GameLibrary.code(context, folder);
             Files.createDirectories(code.getParentFile().toPath());
             File part = File.createTempFile(id, ".part", code.getParentFile());
             try {
                 copy(new FileInputStream(source), part, "title.so", source.length(), null);
-                if (!part.setReadOnly() || !part.renameTo(code)) {
-                    throw new IOException("Could not stage the game's code");
-                }
+                GameLibrary.checkCode(part);
+                if (!part.setReadOnly()) throw new IOException("Could not protect the game's code");
                 banner(rom, incoming);
-                if (!incoming.renameTo(folder)) {
-                    throw new IOException("Could not move the build into the game library");
+                if (folder.exists()) {
+                    if (!folder.isDirectory()) throw new IOException("The game's storage path is occupied");
+                    // The existing data directory stays put. Keep the incoming build usable for retry.
+                    Files.deleteIfExists(code.toPath());
+                    repair(incoming, folder);
+                    if (!part.renameTo(code)) throw new IOException("Could not stage the game's code");
+                } else {
+                    if (!part.renameTo(code)) throw new IOException("Could not stage the game's code");
+                    if (!incoming.renameTo(folder)) {
+                        Files.deleteIfExists(code.toPath());
+                        throw new IOException("Could not move the build into the game library");
+                    }
                 }
                 return true;
             } finally {
                 part.delete();
             }
         }
+    }
+
+    private static void repair(File incoming, File folder) throws IOException {
+        for (String name : buildFiles(incoming)) {
+            if (name.startsWith("data/")) continue;
+            File from = new File(incoming, name);
+            if (!from.isFile()) continue;
+            File to = new File(folder, name);
+            Files.createDirectories(to.getParentFile().toPath());
+            File part = new File(to.getParentFile(), ".repair-" + to.getName());
+            Files.deleteIfExists(part.toPath());
+            try {
+                copy(new FileInputStream(from), part, name, from.length(), null);
+                Files.move(part.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                part.delete();
+            }
+        }
+    }
+
+    static List<String> buildFiles(File folder) {
+        List<String> names = new ArrayList<>(Arrays.asList("game.3ds", "title.so", "icon.png", "name.txt",
+                "title.hints", "shaders.txt", "sysdata/shared_font.bin", "sysdata/CFL_Res.dat",
+                "sysdata/CFL_Res.placeholder.dat", "data/shaders.txt"));
+        String[] vertex = new File(folder, "vertex").list((dir, name) ->
+                name.matches("vertex\\.txt|precache\\.txt|[0-9A-Fa-f]+\\.pica"));
+        if (vertex != null) for (String name : vertex) names.add("vertex/" + name);
+        return names;
+    }
+
+    static void clearImport(File incoming) {
+        for (String name : buildFiles(incoming)) new File(incoming, name).delete();
+        for (String name : new String[] {"data", "sysdata", "vertex"}) new File(incoming, name).delete();
+        incoming.delete();
     }
 
     private static void copy(InputStream in, File to, String what, long total, Progress progress) throws IOException {
@@ -783,6 +861,7 @@ public class Launcher extends Activity {
                     shown = done;
                 }
             }
+            if (total >= 0 && done != total) throw new IOException("The copy of " + what + " is incomplete");
         } finally {
             if (!(in instanceof ZipInputStream)) {
                 in.close();

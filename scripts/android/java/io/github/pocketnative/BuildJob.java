@@ -4,7 +4,10 @@ import android.content.Context;
 import android.net.Uri;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -19,6 +22,7 @@ final class BuildJob {
     final String jobId;
     String sourceTitle;
     volatile File work;
+    boolean decrypt = true;
     int step;
     String status = "queued";
     String message = "";
@@ -47,12 +51,45 @@ final class BuildJob {
 
     void chooseWork(Context context) throws IOException {
         if (work != null) return;
+        work = availableVolume(context);
+        work = new File(new File(work, ".console-builds"), jobId);
+    }
+
+    File availableVolume(Context context) throws IOException {
+        long minimum = requiredBytes();
         for (File volume : GameLibrary.volumes(context)) {
-            if (volume.getUsableSpace() < Math.max(0, size) + 128L * 1024 * 1024) continue;
-            work = new File(new File(volume, ".console-builds"), jobId);
-            return;
+            if (volume.getUsableSpace() >= minimum) return volume;
         }
-        throw new IOException("There is not enough space for a copy of this game and its build files");
+        throw spaceError(minimum);
+    }
+
+    long requiredBytes() throws IOException {
+        long romBytes = Math.max(0, size);
+        try {
+            long copies = Math.multiplyExact(romBytes, decrypt ? 2L : 1L);
+            return Math.addExact(copies, Math.max(1L << 30, romBytes / 2));
+        } catch (ArithmeticException tooLarge) {
+            throw new IOException("The game is too large to build on this console");
+        }
+    }
+
+    void checkSpace(File volume) throws IOException {
+        long remaining = requiredBytes();
+        if (work != null && work.isDirectory()) {
+            try (Stream<Path> paths = Files.walk(work.toPath(), 3)) {
+                for (Path path : (Iterable<Path>) paths::iterator) {
+                    if (Files.isRegularFile(path)) remaining -= Math.min(Math.max(0, remaining), Files.size(path));
+                }
+            }
+        }
+        remaining = Math.max(128L << 20, remaining);
+        if (volume.getUsableSpace() < remaining) throw spaceError(remaining);
+    }
+
+    static IOException spaceError(long remaining) {
+        long unit = 1L << 20;
+        long mib = remaining / unit + (remaining % unit == 0 ? 0 : 1);
+        return new IOException("Not enough storage space - free at least " + mib + " MiB on the build's storage volume.");
     }
 
     JSONObject encode() throws JSONException {
@@ -60,6 +97,7 @@ final class BuildJob {
                 .put("extension", extension).put("size", size).put("estimate", estimateMinutes)
                 .put("job_id", jobId).put("source_title", sourceTitle).put("request", request)
                 .put("work", work == null ? "" : work.getPath()).put("updated_at", updatedAt)
+                .put("decrypt", decrypt)
                 .put("step", step).put("status", status).put("message", message).put("titleId", titleId)
                 .put("elapsed", elapsedMs).put("compileMs", compileMs).put("doneWeight", doneWeight)
                 .put("totalWeight", totalWeight).put("done", done).put("total", total)
@@ -80,6 +118,7 @@ final class BuildJob {
         job.titleId = data.optString("titleId");
         job.request = data.optString("request");
         job.updatedAt = data.optLong("updated_at");
+        job.decrypt = data.optBoolean("decrypt", true);
         job.elapsedMs = data.optLong("elapsed");
         job.compileMs = data.optLong("compileMs");
         job.doneWeight = data.optLong("doneWeight");
@@ -99,6 +138,21 @@ final class BuildJob {
             if (new File(volume, ".console-builds").getCanonicalFile().equals(parent)) return volume;
         }
         throw new IOException("Put the build's storage card back in and resume");
+    }
+
+    boolean storageReady(Context context) {
+        if (work != null) {
+            try {
+                volume(context);
+            } catch (IOException unavailable) {
+                return false;
+            }
+        }
+        return step != COPY || romAvailable() || !BuildInput.sourceCardMissing(source);
+    }
+
+    private boolean romAvailable() {
+        return work != null && rom().isFile();
     }
 
     File pauseFile() { return new File(work, "pause"); }

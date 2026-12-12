@@ -342,7 +342,10 @@ fn change(field: Field, by: isize, settings: &mut Settings, game: &mut GameSetti
         Field::ShowBuilding => settings.show_building = !settings.show_building,
         Field::ShowSaving => settings.show_saving = !settings.show_saving,
         Field::Rotation => settings.rotation = step(&[Rotation::Auto, Rotation::Clockwise, Rotation::CounterClockwise, Rotation::Off], settings.rotation, by),
-        Field::FrameCap => settings.frame_cap = step(&CAPS, settings.frame_cap, by),
+        Field::FrameCap => {
+            settings.frame_cap = step(&CAPS, settings.frame_cap, by);
+            game.frame_cap = Some(settings.frame_cap);
+        }
         Field::Power => settings.power = step(&[Power::Saver, Power::Balanced, Power::Performance], settings.power, by),
         Field::Option(index) => {
             let option = &profile.options[index];

@@ -80,6 +80,7 @@ final class GameLibrary {
             return false;
         }
         try {
+            checkCode(code(context, folder));
             return folder.getName().equals(titleId(new File(folder, "game.3ds")));
         } catch (IOException error) {
             return false;
@@ -93,13 +94,27 @@ final class GameLibrary {
     }
 
     static String titleId(FileChannel in, boolean requireDecrypted) throws IOException {
-        ByteBuffer card = header(in, 0x100, 0x24);
+        ByteBuffer card = header(in, 0x100, 0x90);
         if (!"NCSD".equals(new String(card.array(), 0, 4, StandardCharsets.US_ASCII))) {
             throw new IOException("Expected a .3ds or .cci game");
         }
-        long first = Integer.toUnsignedLong(card.getInt(0x20)) * 0x200L;
-        if (first < 0x200) {
+        long unit = mediaUnit(card);
+        long first = Integer.toUnsignedLong(card.getInt(0x20)) * unit;
+        if (first < unit) {
             throw new IOException("Missing the game partition");
+        }
+        if (requireDecrypted) {
+            long firstSize = Integer.toUnsignedLong(card.getInt(0x24)) * unit;
+            if (firstSize < 0x190) throw new IOException("Missing the game partition");
+            long extent = in.size();
+            for (int partition = 0; partition < 8; partition++) {
+                int offset = 0x20 + partition * 8;
+                long at = Integer.toUnsignedLong(card.getInt(offset)) * unit;
+                long bytes = Integer.toUnsignedLong(card.getInt(offset + 4)) * unit;
+                if (bytes != 0 && (at < unit || at > extent || bytes > extent - at)) {
+                    throw new EOFException("The built game's cartridge is truncated");
+                }
+            }
         }
         ByteBuffer ncch = header(in, first + 0x100, 0x90);
         if (!"NCCH".equals(new String(ncch.array(), 0, 4, StandardCharsets.US_ASCII))) {
@@ -109,6 +124,18 @@ final class GameLibrary {
             throw new IOException("The built game is still encrypted");
         }
         return String.format(Locale.ROOT, "%016X", ncch.getLong(0x18));
+    }
+
+    static boolean cartridgeEncrypted(FileChannel in) throws IOException {
+        ByteBuffer card = header(in, 0x100, 0x90);
+        long first = Integer.toUnsignedLong(card.getInt(0x20)) * mediaUnit(card);
+        return (header(in, first + 0x18f, 1).get(0) & 4) == 0;
+    }
+
+    private static long mediaUnit(ByteBuffer card) throws IOException {
+        int exponent = Byte.toUnsignedInt(card.get(0x8e));
+        if (exponent > 15) throw new IOException("Invalid cartridge media unit");
+        return 0x200L << exponent;
     }
 
     static String ciaTitleId(FileChannel in) throws IOException {
@@ -150,13 +177,39 @@ final class GameLibrary {
 
     static void checkCode(File library) throws IOException {
         try (RandomAccessFile in = new RandomAccessFile(library, "r")) {
-            if (in.length() < 64 || in.readInt() != 0x7f454c46 || in.readUnsignedByte() != 2 || in.readUnsignedByte() != 1) {
+            FileChannel file = in.getChannel();
+            long length = file.size();
+            ByteBuffer elf = header(file, 0, 64);
+            if (elf.getInt(0) != 0x464c457f || elf.get(4) != 2 || elf.get(5) != 1 ||
+                    elf.getShort(16) != 3 || elf.getShort(18) != 183 || elf.getShort(0x34) != 64) {
                 throw new IOException("Expected a 64-bit ARM shared library");
             }
-            in.seek(16);
-            if (in.readUnsignedShort() != 0x0300 || in.readUnsignedShort() != 0xb700) {
-                throw new IOException("Expected a 64-bit ARM shared library");
+            long programs = elf.getLong(0x20), sections = elf.getLong(0x28);
+            int programSize = Short.toUnsignedInt(elf.getShort(0x36));
+            int programCount = Short.toUnsignedInt(elf.getShort(0x38));
+            int sectionSize = Short.toUnsignedInt(elf.getShort(0x3a));
+            int sectionCount = Short.toUnsignedInt(elf.getShort(0x3c));
+            if (programs < 64 || programSize != 56 || programCount == 0 ||
+                    !within(programs, (long) programSize * programCount, length) ||
+                    (sections != 0 && (sectionSize != 64 ||
+                            !within(sections, (long) sectionSize * Math.max(1, sectionCount), length)))) {
+                throw new EOFException("The built game's library is truncated");
             }
+            boolean loadable = false;
+            for (int i = 0; i < programCount; i++) {
+                ByteBuffer program = header(file, programs + (long) i * programSize, programSize);
+                if (program.getInt(0) != 1) continue; // PT_LOAD
+                long bytes = program.getLong(0x20);
+                if (!within(program.getLong(8), bytes, length) || program.getLong(0x28) < bytes) {
+                    throw new EOFException("The built game's library data is truncated");
+                }
+                loadable |= bytes > 0;
+            }
+            if (!loadable) throw new IOException("The built game's library has no loadable code");
         }
+    }
+
+    private static boolean within(long offset, long bytes, long length) {
+        return offset >= 0 && offset <= length && bytes >= 0 && bytes <= length - offset;
     }
 }

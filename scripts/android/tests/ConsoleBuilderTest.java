@@ -22,9 +22,9 @@ public final class ConsoleBuilderTest {
         check(BuildTiming.remaining(600_000, 120_000, 100, 100) == 0, "completed ETA");
         check(BuildTiming.remaining(600_000, 123_000, 0, 0) == 477_000, "initial ETA");
 
-        ByteBuffer image = ByteBuffer.allocate(0x390).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer image = ByteBuffer.allocate(0x400).order(ByteOrder.LITTLE_ENDIAN);
         image.position(0x100);
-        image.put(new byte[] {'N', 'C', 'S', 'D'}).putInt(0x120, 1);
+        image.put(new byte[] {'N', 'C', 'S', 'D'}).putInt(0x120, 1).putInt(0x124, 1);
         image.position(0x300);
         image.put(new byte[] {'N', 'C', 'C', 'H'}).putLong(0x318, 0x0004000000054000L);
         Path rom = Files.createTempFile("pocket-headers", ".cci");

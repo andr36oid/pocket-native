@@ -1,5 +1,7 @@
 package io.github.pocketnative;
 
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ProviderInfo;
@@ -9,10 +11,10 @@ import android.os.Bundle;
 import android.os.BatteryManager;
 import android.os.Environment;
 import java.io.File;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Duration;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -20,6 +22,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowEnvironment;
+import org.robolectric.shadows.ShadowSystemClock;
 
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
@@ -106,6 +109,44 @@ public class QueueStoreTest {
         assertFalse(new ConsoleBuilder.Battery(status).low());
     }
 
+    @Test public void interruptedBatteryPausePersistsAndSchedulesChargeRecovery() throws Exception {
+        Context context = context();
+        BuildJob mario = enqueue(context, MARIO);
+        BuildQueue.requestBatteryPause(context, mario.jobId);
+        assertEquals("pausing", BuildQueue.read(context).get(0).state());
+        assertNull(BuildQueue.next(context, false, 50));
+        assertEquals("waiting_for_charge", BuildQueue.read(context).get(0).state());
+
+        ConsoleEvents.whenCharging(context);
+        ConsoleEvents.whenCharging(context);
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        assertEquals(1, scheduler.getAllPendingJobs().size());
+        JobInfo recovery = scheduler.getAllPendingJobs().get(0);
+        assertTrue(recovery.isRequireCharging());
+        assertTrue(recovery.isPersisted());
+        assertEquals(ConsoleEvents.Charging.class.getName(), recovery.getService().getClassName());
+        assertEquals(mario.jobId, BuildQueue.next(context, true, 10).jobId);
+    }
+
+    @Test public void duplicateTitleDoesNotReplaceWorkOrSourceGrant() throws Exception {
+        Context context = context();
+        BuildJob mario = enqueue(context, MARIO);
+        assertThrows(IOException.class, () -> enqueue(context, MARIO));
+        BuildJob changed = BuildJob.create(mario.source, "replacement.cci", ".cci", 123, POKEMON);
+        assertThrows(IOException.class, () -> BuildQueue.enqueue(context, changed));
+        assertEquals(1, BuildQueue.read(context).size());
+        assertEquals(mario.jobId, BuildQueue.read(context).get(0).jobId);
+        assertEquals(1, context.getContentResolver().getPersistedUriPermissions().size());
+    }
+
+    @Test public void aFreshGameBlocksTheBuilderUntilItsProcessCanAppear() {
+        Context context = context();
+        Launcher.noteGameStart();
+        assertTrue(Launcher.gameBusy(context));
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(6));
+        assertFalse(Launcher.gameBusy(context));
+    }
+
     @Test public void upgradesTheSingleBuildCheckpoint() throws Exception {
         Context context = context();
         BuildJob old = BuildJob.create(Uri.parse("file:///original.cci"), "original.cci", ".cci", 100, MARIO);
@@ -150,16 +191,8 @@ public class QueueStoreTest {
         File source = new File(appFiles, "Pocket Native/games");
         File dump = new File(source, "kit-media-id");
         Files.createDirectories(dump.toPath());
-        ByteBuffer rom = ByteBuffer.allocate(0x390).order(ByteOrder.LITTLE_ENDIAN);
-        rom.position(0x100);
-        rom.put(new byte[] {'N', 'C', 'S', 'D'}).putInt(0x120, 1);
-        rom.position(0x300);
-        rom.put(new byte[] {'N', 'C', 'C', 'H'}).putLong(0x318, Long.parseUnsignedLong(MARIO, 16));
-        rom.put(0x38f, (byte) 4);
-        ByteBuffer library = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
-        library.put(new byte[] {0x7f, 'E', 'L', 'F', 2, 1, 1}).putShort(16, (short) 3).putShort(18, (short) 183);
-        Files.write(new File(dump, "game.3ds").toPath(), rom.array());
-        Files.write(new File(dump, "title.so").toPath(), library.array());
+        Files.write(new File(dump, "game.3ds").toPath(), BugHuntTest.rom(MARIO, 2));
+        Files.write(new File(dump, "title.so").toPath(), BugHuntTest.library());
 
         CardImportService importer = Robolectric.buildService(CardImportService.class).create().get();
         importer.scan(source, appFiles);
