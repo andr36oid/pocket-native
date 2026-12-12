@@ -22,6 +22,8 @@ pub mod arm;
 pub mod build;
 pub mod codegen;
 pub mod compile;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod console;
 pub mod cro;
 pub mod decrypt;
 pub mod discover;

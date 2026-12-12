@@ -1,0 +1,182 @@
+package io.github.pocketnative;
+
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.net.Uri;
+import android.os.Binder;
+import android.os.Bundle;
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.List;
+
+/** Publishes installed games and Yasaburo's private build queue and settings. */
+public final class GamesProvider extends ContentProvider {
+    static final Uri GAMES = Uri.parse("content://org.andr36oid.pocketnative.games/games");
+    static final Uri BUILDS = Uri.parse("content://org.andr36oid.pocketnative.games/builds");
+    private static final String COLUMN = "title_id";
+    private static final String[] BUILD_COLUMNS = {"job_id", COLUMN, "name", "state", "stage",
+            "percent", "done", "total", "remaining_seconds", "elapsed_seconds", "message", "updated_at_ms"};
+
+    @Override public boolean onCreate() {
+        return true;
+    }
+
+    @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
+        if (selection != null || args != null || order != null) {
+            throw new IllegalArgumentException("Only a column projection is supported");
+        }
+        if (BUILDS.equals(uri)) {
+            requireYasaburo();
+            long caller = Binder.clearCallingIdentity();
+            try {
+                return builds(projection);
+            } catch (IOException failure) {
+                throw new IllegalStateException(failure.getMessage(), failure);
+            } finally {
+                Binder.restoreCallingIdentity(caller);
+            }
+        }
+        if (!GAMES.equals(uri)) throw new IllegalArgumentException("Unknown URI");
+        if (projection != null && (projection.length != 1 || !COLUMN.equals(projection[0]))) {
+            throw new IllegalArgumentException("Query accepts only the title_id column");
+        }
+        MatrixCursor cursor = new MatrixCursor(new String[] {COLUMN});
+        for (String id : GameLibrary.games(getContext()).keySet()) cursor.addRow(new Object[] {id});
+        cursor.setNotificationUri(getContext().getContentResolver(), GAMES);
+        return cursor;
+    }
+
+    private Cursor builds(String[] projection) throws IOException {
+        List<String> columns = Arrays.asList(BUILD_COLUMNS);
+        String[] result = projection == null ? BUILD_COLUMNS : projection;
+        int[] indexes = new int[result.length];
+        for (int i = 0; i < result.length; i++) {
+            indexes[i] = columns.indexOf(result[i]);
+            if (indexes[i] < 0) throw new IllegalArgumentException("Unknown build column");
+        }
+        MatrixCursor cursor = new MatrixCursor(result);
+        for (BuildJob job : BuildQueue.read(getContext())) {
+            String state = job.state();
+            Object[] full = {job.jobId, job.sourceTitle, job.name, state, job.stage(),
+                    BuildQueuePolicy.percent(state, job.doneWeight, job.totalWeight), job.done, job.total,
+                    job.remainingSeconds(), job.elapsedMs / 1000, job.message, job.updatedAt};
+            MatrixCursor.RowBuilder row = cursor.newRow();
+            for (int index : indexes) row.add(full[index]);
+        }
+        cursor.setNotificationUri(getContext().getContentResolver(), BUILDS);
+        return cursor;
+    }
+
+    @Override public Bundle call(String method, String arg, Bundle extras) {
+        requireYasaburo();
+        long caller = Binder.clearCallingIdentity();
+        Context context = getContext();
+        Bundle result = new Bundle();
+        try {
+            switch (method) {
+                case "get_game":
+                    describe(context, title(arg), extras, result);
+                    break;
+                case "set_game":
+                    String id = title(arg);
+                    if (!TitleSettings.set(context, id, extras)) throw new IOException("Could not save this game's settings");
+                    describe(context, id, extras, result);
+                    break;
+                case "enqueue":
+                    enqueue(context, title(arg), extras, result);
+                    ConsoleBuilder.kick(context);
+                    break;
+                case "pause": case "resume": case "cancel": case "dismiss":
+                    BuildQueue.control(context, method, arg);
+                    ConsoleBuilder.kick(context);
+                    break;
+                case "refresh":
+                    CardImportService.request(context);
+                    ConsoleBuilder.kick(context);
+                    break;
+                default:
+                    throw new IllegalArgumentException("Unknown build request");
+            }
+            result.putBoolean("ok", true);
+        } catch (IOException | RuntimeException failure) {
+            result.putBoolean("ok", false);
+            result.putString("message", failure.getMessage() == null ? "The request could not be completed." : failure.getMessage());
+        } finally {
+            Binder.restoreCallingIdentity(caller);
+        }
+        return result;
+    }
+
+    private void requireYasaburo() {
+        if (!"org.andr36oid.yasaburo".equals(getCallingPackage())) {
+            throw new SecurityException("This interface is for Yasaburo");
+        }
+    }
+
+    private static String title(String id) {
+        String title = GameLibrary.normalize(id);
+        if (title == null) throw new IllegalArgumentException("Expected a 16-digit title ID");
+        return title;
+    }
+
+    private static void enqueue(Context context, String title, Bundle extras, Bundle result) throws IOException {
+        if (!ConsoleBuilder.hasEnoughMemory(context)) throw new IOException(BuildMemory.MESSAGE);
+        if (!ConsoleBuilder.available()) throw new IOException("This image does not include the offline compiler");
+        if (GameLibrary.find(context, title) != null) throw new IOException("This game is already in your library");
+        BuildJob job = BuildInput.read(context, extras == null ? null : extras.getString("source_uri"), title);
+        BuildQueue.enqueue(context, job);
+        result.putString("job_id", job.jobId);
+    }
+
+    private static void describe(Context context, String id, Bundle extras, Bundle result) {
+        int estimate = BuildTiming.minutes(id, extras == null ? 0 : extras.getLong("rom_size"));
+        ConsoleBuilder.Battery battery = ConsoleBuilder.battery(context);
+        boolean memory = ConsoleBuilder.hasEnoughMemory(context);
+        boolean tools = ConsoleBuilder.available();
+        String label = TitleCompatibility.label(context, id);
+        String notice;
+        if (!memory) {
+            notice = BuildMemory.MESSAGE;
+        } else if (!tools) {
+            notice = "This image does not include the offline compiler.\n\n" + BuildMemory.importHelp();
+        } else {
+            notice = "Building here may take about " + estimate + " minutes.\n\n" +
+                    (battery.charging ? "" : battery.low()
+                            ? "Battery below 20 percent - the build will wait for the charger.\n\n"
+                            : "Charger disconnected - building pauses below 20 percent and continues when plugged in.\n\n") +
+                    "A supported phone with at least 4 GB of memory can build much faster with the official Pocket Native app. " +
+                    "A PC can build much faster with the Pocket Native kit.\n\n" + BuildMemory.importHelp() +
+                    "\n\nFor encrypted games, place your aes_keys.txt in the ROMs folder on the build's storage volume.";
+        }
+        result.putBoolean("build_allowed", memory && tools);
+        result.putString("notice", label + "\n\n" + notice);
+        result.putInt("estimate_minutes", estimate);
+        result.putBoolean("charging", battery.charging);
+        result.putInt("battery_percent", battery.percent);
+        result.putString("compatibility", label);
+        result.putInt("frame_cap", TitleSettings.cap(context, id));
+        result.putInt("default_frame_cap", TitleSettings.defaultCap(id));
+        result.putString("screen_layout", TitleSettings.layout(context, id));
+    }
+
+    @Override public String getType(Uri uri) {
+        if (GAMES.equals(uri)) return "vnd.android.cursor.dir/vnd.org.andr36oid.pocketnative.game";
+        if (BUILDS.equals(uri)) return "vnd.android.cursor.dir/vnd.org.andr36oid.pocketnative.build";
+        throw new IllegalArgumentException("Unknown URI");
+    }
+
+    @Override public Uri insert(Uri uri, ContentValues values) {
+        throw new UnsupportedOperationException("Read-only collections");
+    }
+
+    @Override public int update(Uri uri, ContentValues values, String selection, String[] args) {
+        throw new UnsupportedOperationException("Read-only collections");
+    }
+
+    @Override public int delete(Uri uri, String selection, String[] args) {
+        throw new UnsupportedOperationException("Read-only collections");
+    }
+}

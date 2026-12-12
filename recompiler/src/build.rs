@@ -52,6 +52,17 @@ pub fn generate(
     overrides: Option<&Path>,
     events: &(dyn Fn(Event) + Sync),
 ) -> Result<Generated, String> {
+    generate_bounded(rom, pick, overrides, None, &|| false, events)
+}
+
+pub(crate) fn generate_bounded(
+    rom: &Path,
+    pick: impl FnOnce(&Title) -> PathBuf,
+    overrides: Option<&Path>,
+    c_budget: Option<usize>,
+    paused: &dyn Fn() -> bool,
+    events: &(dyn Fn(Event) + Sync),
+) -> Result<Generated, String> {
     let title = Title::load(rom).map_err(|error| format!("could not load {}, {error}", rom.display()))?;
     let mut programs = crate::programs(&title).map_err(|error| format!("could not read the code, {error}"))?;
     let dir = pick(&title);
@@ -96,19 +107,39 @@ pub fn generate(
         .enumerate()
         .map(|(i, ((name, program), analysis))| codegen::Unit { module: (i > 0).then_some(name.as_str()), program, analysis })
         .collect();
-    let generated = codegen::generate(&units, &replaced);
-
     let write = |path: &Path, contents: &[u8]| {
         std::fs::write(path, contents).map_err(|error| format!("could not write {}, {error}", path.display()))
     };
     let folder = if files.is_empty() { dir.clone() } else { dir.join("hand") };
     std::fs::create_dir_all(&folder).map_err(|error| format!("could not create {}, {error}", folder.display()))?;
-    for (name, contents) in &generated {
-        write(&dir.join(name), contents.as_bytes())?;
-    }
+    let mut fresh = std::collections::BTreeSet::new();
+    let mut sources = Vec::new();
+    let mut bytes = 0;
+    let a64 = std::env::var_os("RECOMP_A64").is_some_and(|value| value == "1");
+    codegen::generate_to(&units, &replaced, a64, c_budget, |name, contents| {
+        if paused() {
+            return Err(std::io::Error::other("Build paused"));
+        }
+        std::fs::write(dir.join(&name), contents.as_bytes())?;
+        if name.ends_with(".c") || name.ends_with(".S") {
+            sources.push(name.clone());
+        }
+        bytes += contents.len();
+        fresh.insert(name);
+        Ok(())
+    }).map_err(|error| format!("writing generated sources, {error}"))?;
+    // Keep the link order used by the desktop kit.
+    sources.sort_by_key(|name| {
+        if name == "entries.c" {
+            (0, 0)
+        } else if let Some(number) = name.strip_prefix("code").and_then(|n| n.strip_suffix(".c")) {
+            (1, number.parse::<usize>().unwrap_or(0))
+        } else {
+            (2, name.trim_start_matches("a64_").trim_end_matches(".S").parse().unwrap_or(0))
+        }
+    });
     // the code files an earlier build wrote past this one's, and objects of
     // them, which would only take room
-    let fresh: std::collections::BTreeSet<&str> = generated.iter().map(|(name, _)| name.as_str()).collect();
     for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         let file = entry.file_name().to_string_lossy().into_owned();
         let stem = file.strip_suffix(".o").or_else(|| file.strip_suffix(".c")).or_else(|| file.strip_suffix(".S")).unwrap_or("");
@@ -117,14 +148,12 @@ pub fn generate(
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    let mut sources: Vec<String> = generated.iter().map(|(name, _)| name.clone()).filter(|name| name.ends_with(".c") || name.ends_with(".S")).collect();
     for file in &files {
         let name = format!("hand/{}", file.path.file_name().unwrap_or_default().to_string_lossy());
         write(&dir.join(&name), file.source.as_bytes())?;
         sources.push(name);
     }
-    let bytes = generated.iter().map(|(_, contents)| contents.len()).sum();
-    events(Event::Generated { files: generated.len(), bytes, overrides: replaced.len() });
+    events(Event::Generated { files: fresh.len(), bytes, overrides: replaced.len() });
     Ok(Generated { title, dir, sources })
 }
 

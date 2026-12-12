@@ -184,6 +184,36 @@ folder as it is: don't rename anything or move files between the two.
 Put the card back, restart the handheld's frontend (EmulationStation on
 ArkOS), and your games are under Ports.
 
+### On andr36oid
+
+1. Build your games on a PC with the kit. **Build games only** is enough.
+2. Copy the kit's output folder named `Pocket Native` to the top level
+   of the games card. The card needs room for the imported copies.
+3. Return the card to the console. Pocket Native imports the builds from
+   that folder when the card mounts. An already imported title is skipped.
+4. Pick a matching 3DS game in Yasaburo with the D-pad and A. Pocket Native
+   is the default when the game has a build. Azahar remains selectable.
+   In-game, L3 + R2 opens the menu and
+   L3 + Start exits. The right stick and R2 work as the bottom-screen cursor
+   and touch button.
+
+Hold SELECT on a `.3ds`, `.cci` or `.cia` game in Yasaburo and choose
+**Build for Pocket Native**. Read the estimate and compatibility label
+before adding it to the queue. The console builds one game at a time and
+keeps completed work across interruptions or a reboot. See progress, pause,
+resume, or cancel from the same menu.
+
+Building on battery pauses below 20 percent and continues when plugged in.
+The charger keeps the CPU awake during a build. Console builds require at
+least 896 MiB of RAM as reported by Android. The image includes the offline
+compiler. If a game needs keys, put your `aes_keys.txt` in the
+`Android/data/org.andr36oid.pocketnative/files/ROMs` folder on the build's
+storage volume.
+
+A supported phone with at least 4 GB of memory can build with the official
+Pocket Native app. For a phone build, put its `games` folder inside
+`Pocket Native` on the games card. The same automatic import applies.
+
 ### On Android
 
 1. **Install the app**, as in [step 2b](#2b-or-build-on-your-phone).

@@ -4,12 +4,12 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ActivityOptions;
 import android.app.AlertDialog;
-import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
-import android.content.pm.PackageInstaller;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.database.Cursor;
@@ -23,20 +23,15 @@ import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.ResultReceiver;
-import android.os.Environment;
 import android.provider.DocumentsContract;
-import android.provider.OpenableColumns;
 import android.util.TypedValue;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -52,22 +47,17 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 /**
  * Pocket Native's launcher: the games added to it, Add game for one the PC kit
- * built (its folder, or a pack file), Device for how games show, and Update
- * for a newer release from GitHub. A game plays in Game, in a process of its
- * own.
+ * built (its folder, or a pack file), and Device for how games show.
+ * A game plays in Game, in a process of its own.
  *
  * Each game is a folder named after its title id in games/, in the app's
  * folder on a removable card when there is one, else on shared storage:
@@ -75,16 +65,13 @@ import org.json.JSONObject;
  * from the game's own banner. Its recompiled code goes in code/ in the app's
  * own storage, read only, where Android lets an app load code from.
  */
-public final class Launcher extends Activity {
+public class Launcher extends Activity {
     private static final int GREY = 0xFF3A3A3A;
     private static final int BLUE = 0xFF2F6FE0;
     private static final int ADD_FOLDER = 1;
     private static final int ADD_PACK = 2;
-    private static final int BUILD_FOLDER = 3;
-    private static final int PICK_KEYS = 4;
-    /** a shortcut's intent: the game in the "game" extra, played at once. */
-    private static final String PLAY_GAME = "io.github.pocketnative.PLAY";
-    private static final String RELEASES = "https://api.github.com/repos/whovian64/pocket-native/releases/latest";
+    static final String PLAY_GAME = "org.andr36oid.pocketnative.PLAY";
+    static final String TITLE_ID = "title_id";
 
     private final List<File> games = new ArrayList<>();
     private GameList list;
@@ -93,11 +80,20 @@ public final class Launcher extends Activity {
     private View gamesPage;
     private ScrollView devicePage;
     private Button deviceButton;
+    private ListView gameView;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        unpackProfiles();
+        if (!(this instanceof Restart) && !PLAY_GAME.equals(getIntent().getAction())) {
+            finish();
+            return;
+        }
+        try {
+            unpackProfiles(this);
+        } catch (IOException ignored) {
+            // Stock settings are available even if profiles cannot be unpacked.
+        }
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.BLACK);
@@ -106,10 +102,8 @@ public final class Launcher extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setPadding(dp(8), dp(8), dp(8), dp(8));
-        bar.addView(button("Update", v -> update()), weight());
-        bar.addView(button("Add game", v -> addGame()), weight());
-        buildButton = button("Build games", v -> buildGames());
-        bar.addView(buildButton, weight());
+        bar.addView(button("Add card games", v -> addCardGames()), weight());
+        bar.addView(button("Choose files", v -> addGame()), weight());
         deviceButton = button("Device", v -> showDevice(devicePage.getVisibility() != View.VISIBLE));
         bar.addView(deviceButton, weight());
         root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -122,19 +116,17 @@ public final class Launcher extends Activity {
         devicePage = new ScrollView(this);
         devicePage.setVisibility(View.GONE);
         body.addView(devicePage);
-        buildPage = new ScrollView(this);
-        buildPage.setVisibility(View.GONE);
-        body.addView(buildPage);
         root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         empty = new TextView(this);
-        empty.setText("No games yet. Add game builds one on this phone from your own ROM, or adds a folder or pack file that Pocket Native's kit built on a PC.");
+        empty.setText("Choose a 3DS game in Yasaburo to build it. " + BuildMemory.importHelp());
         empty.setTextColor(0xFFBBBBBB);
         empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         empty.setPadding(dp(16), dp(24), dp(16), dp(16));
         page.addView(empty);
 
         ListView view = new ListView(this);
+        gameView = view;
         view.setDivider(new ColorDrawable(0xFF202020));
         view.setDividerHeight(1);
         view.setSelector(highlight(Color.TRANSPARENT));
@@ -147,29 +139,78 @@ public final class Launcher extends Activity {
         });
         page.addView(view, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
-        refresh();
-        playShortcut(getIntent());
+        openById(getIntent());
     }
 
-    /** a game from a shortcut on the home screen, its folder in the extra. */
-    private void playShortcut(Intent intent) {
-        String game = intent.getStringExtra("game");
-        if (PLAY_GAME.equals(intent.getAction()) && game != null) {
-            setIntent(new Intent());
-            if (new File(game, "game.3ds").isFile() && intent.getBooleanExtra("again", false)) {
-                playAgain(new File(game));
-            } else if (new File(game, "game.3ds").isFile()) {
-                play(new File(game));
-            } else {
-                Toast.makeText(this, "That game is not here any more", Toast.LENGTH_LONG).show();
-            }
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (isFinishing()) return;
+        createCardFolders();
+        refresh();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        openById(intent);
+    }
+
+    void openById(Intent intent) {
+        if (!PLAY_GAME.equals(intent.getAction())) {
+            finish();
+            return;
         }
+        setIntent(new Intent());
+        File folder = GameLibrary.find(this, intent.getStringExtra(TITLE_ID));
+        if (folder == null) {
+            Toast.makeText(this, "This game has no Pocket Native build", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        play(folder);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_A) {
+            return super.dispatchKeyEvent(remap(event, KeyEvent.KEYCODE_DPAD_CENTER));
+        }
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_B) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                onBackPressed();
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    static KeyEvent remap(KeyEvent event, int key) {
+        return new KeyEvent(event.getDownTime(), event.getEventTime(), event.getAction(), key,
+                event.getRepeatCount(), event.getMetaState(), event.getDeviceId(), event.getScanCode(),
+                event.getFlags(), event.getSource());
+    }
+
+    static AlertDialog padDialog(AlertDialog dialog) {
+        dialog.setOnKeyListener((window, key, event) -> {
+            if (key == KeyEvent.KEYCODE_BUTTON_A) {
+                return dialog.dispatchKeyEvent(remap(event, KeyEvent.KEYCODE_DPAD_CENTER));
+            }
+            if (key == KeyEvent.KEYCODE_BUTTON_B) {
+                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                    dialog.cancel();
+                }
+                return true;
+            }
+            return false;
+        });
+        return dialog;
     }
 
     /** a game's shortcut, its icon and name, for the home screen. */
     private ShortcutInfo shortcut(File folder) {
         Bitmap icon = BitmapFactory.decodeFile(new File(folder, "icon.png").getPath());
-        Intent intent = new Intent(PLAY_GAME).setClass(this, Launcher.class).putExtra("game", folder.getAbsolutePath());
+        Intent intent = new Intent(PLAY_GAME).setClass(this, Launcher.class).putExtra(TITLE_ID, folder.getName());
         ShortcutInfo.Builder builder = new ShortcutInfo.Builder(this, folder.getName()).setShortLabel(name(folder)).setIntent(intent);
         if (icon != null) {
             builder.setIcon(Icon.createWithBitmap(Bitmap.createScaledBitmap(icon, 192, 192, false)));
@@ -224,46 +265,15 @@ public final class Launcher extends Activity {
 
     // ---- the games
 
-    /**
-     * the app's folders on each storage volume, the one with the most room
-     * first, which new games go on: a card's small boot partition is
-     * mounted as a card too.
-     */
-    private List<File> volumes() {
-        List<File> found = new ArrayList<>();
-        for (File dir : getExternalFilesDirs(null)) {
-            if (dir != null && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(dir))) {
-                found.add(dir);
-            }
-        }
-        Collections.sort(found, (a, b) -> Long.compare(b.getUsableSpace(), a.getUsableSpace()));
-        return found;
-    }
-
-    private File codeFor(String id) {
-        return new File(new File(getFilesDir(), "code"), id + ".so");
-    }
-
     private void refresh() {
-        if (keysLabel != null) {
-            keysLabel.setText(keysFile().isFile() ? "Console keys: added" : "Console keys: none, needed for .cia files and encrypted games");
-        }
         games.clear();
-        for (File volume : volumes()) {
-            File[] folders = new File(volume, "games").listFiles();
-            if (folders == null) {
-                continue;
-            }
-            for (File folder : folders) {
-                // not one still coming in, or left half copied
-                if (!folder.getName().startsWith(".") && new File(folder, "game.3ds").isFile()) {
-                    games.add(folder);
-                }
-            }
-        }
-        Collections.sort(games, (a, b) -> name(a).compareToIgnoreCase(name(b)));
+        games.addAll(GameLibrary.games(this).values());
+        games.sort((a, b) -> name(a).compareToIgnoreCase(name(b)));
         empty.setVisibility(games.isEmpty() ? View.VISIBLE : View.GONE);
         list.notifyDataSetChanged();
+        if (games.isEmpty() && gameView.hasFocus()) {
+            deviceButton.requestFocus();
+        }
         // the games as the app's shortcuts too, for launchers that list them
         ShortcutManager shortcuts = getSystemService(ShortcutManager.class);
         if (shortcuts != null) {
@@ -300,7 +310,11 @@ public final class Launcher extends Activity {
 
     private static byte[] readAll(File file) throws IOException {
         try (FileInputStream in = new FileInputStream(file)) {
-            byte[] bytes = new byte[(int) file.length()];
+            long size = file.length();
+            if (size > 1 << 20) {
+                throw new IOException("File is too large");
+            }
+            byte[] bytes = new byte[(int) size];
             int at = 0;
             while (at < bytes.length) {
                 int read = in.read(bytes, at, bytes.length - at);
@@ -358,7 +372,17 @@ public final class Launcher extends Activity {
      * once that one is ended, after asking.
      */
     private void play(File folder) {
-        int pid = gameProcess();
+        if (ConsoleBuilder.running()) {
+            Toast.makeText(this, "Pause the build in Yasaburo before playing", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        if (!folder.equals(GameLibrary.find(this, folder.getName()))) {
+            Toast.makeText(this, "This game has no Pocket Native build", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        int pid = gameProcess(this);
         String running = null;
         try {
             running = pid == 0 ? null : new String(readAll(new File(getFilesDir(), "playing")), StandardCharsets.UTF_8).trim();
@@ -367,25 +391,32 @@ public final class Launcher extends Activity {
         }
         if (pid == 0) {
             start(folder, true);
+            finish();
         } else if (folder.getAbsolutePath().equals(running)) {
             start(folder, false);
+            finish();
         } else {
             String other = running == null ? "Another game" : name(new File(running));
-            new AlertDialog.Builder(this)
+            AlertDialog prompt = padDialog(new AlertDialog.Builder(this)
                     .setMessage(other + " is still running. End it and play " + name(folder) + "? Anything not saved in it is lost.")
                     .setPositiveButton("End it", (dialog, which) -> {
                         android.os.Process.killProcess(pid);
                         playAgain(folder);
                     })
-                    .setNegativeButton("Cancel", null)
-                    .show();
+                    .setNegativeButton("Cancel", (dialog, which) -> finish())
+                    .show());
+            prompt.setOnCancelListener(dialog -> finish());
+            prompt.getButton(DialogInterface.BUTTON_NEGATIVE).requestFocus();
         }
     }
 
     /** the game process's id, 0 when none runs. */
-    private int gameProcess() {
-        String process = getPackageName() + ":game";
-        for (ActivityManager.RunningAppProcessInfo info : getSystemService(ActivityManager.class).getRunningAppProcesses()) {
+    static int gameProcess(Context context) {
+        String process = context.getPackageName() + ":game";
+        List<ActivityManager.RunningAppProcessInfo> running =
+                context.getSystemService(ActivityManager.class).getRunningAppProcesses();
+        if (running == null) return 0;
+        for (ActivityManager.RunningAppProcessInfo info : running) {
             if (process.equals(info.processName)) {
                 return info.pid;
             }
@@ -402,7 +433,13 @@ public final class Launcher extends Activity {
     private void start(File folder, boolean fresh) {
         Intent intent = new Intent(this, Game.class);
         intent.putExtra("game", folder.getAbsolutePath());
+        intent.putExtra("code", GameLibrary.code(this, folder).getAbsolutePath());
         intent.putExtra("orientation", prefs().getString("orientation", "auto"));
+        if (fresh) {
+            String title = folder.getName();
+            intent.putExtra("launcher_frame_cap", Integer.toString(TitleSettings.effectiveCap(this, title)));
+            intent.putExtra("launcher_screen_layout", TitleSettings.layout(this, title));
+        }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | (fresh ? Intent.FLAG_ACTIVITY_CLEAR_TASK : 0));
         ActivityOptions options = ActivityOptions.makeBasic();
         options.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
@@ -414,457 +451,72 @@ public final class Launcher extends Activity {
      * menu and for one ended to play another: one started first would go
      * into the old process as it ends.
      */
-    private void playAgain(File folder) {
+    void playAgain(File folder) {
         new Thread(() -> {
-            for (int tries = 0; tries < 40 && gameProcess() != 0; tries++) {
+            for (int tries = 0; tries < 40 && gameProcess(this) != 0; tries++) {
                 try {
                     Thread.sleep(50);
                 } catch (InterruptedException ignored) {
                     return;
                 }
             }
-            runOnUiThread(() -> start(folder, true));
+            runOnUiThread(() -> {
+                if (gameProcess(this) == 0 && folder.equals(GameLibrary.find(this, folder.getName()))) {
+                    start(folder, true);
+                }
+                finish();
+            });
         }).start();
     }
 
     // ---- adding a game
 
-    private void addGame() {
-        new AlertDialog.Builder(this)
-                .setTitle("Add game")
-                .setItems(new String[] {"A folder the kit built", "A pack file"}, (dialog, which) -> {
-                    if (which == 0) {
-                        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), ADD_FOLDER);
-                    } else {
-                        startActivityForResult(openable(), ADD_PACK);
+    private void createCardFolders() {
+        for (File volume : GameLibrary.volumes(this)) {
+            new File(volume, "Pocket Native").mkdirs();
+            new File(volume, "ROMs").mkdirs();
+        }
+    }
+
+    private void addCardGames() {
+        inBackground("Adding card games", progress -> {
+            int count = 0;
+            for (File volume : GameLibrary.volumes(this)) {
+                for (String root : new String[] {"Pocket Native/pocket-native/games", "Pocket Native/games"}) {
+                    File[] folders = new File(volume, root).listFiles();
+                    if (folders == null) {
+                        continue;
                     }
-                })
-                .show();
-    }
-
-    private static Intent openable() {
-        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        pick.addCategory(Intent.CATEGORY_OPENABLE);
-        pick.setType("*/*");
-        return pick;
-    }
-
-    // ---- building games on the phone
-
-    private static final String[] ROM_KINDS = {".3ds", ".cci", ".cia", ".zcci", ".zcia"};
-    private static final int PROGRESS = 1, GAME_DONE = 2, FINISHED = 3;
-    private ScrollView buildPage;
-    private Button buildButton;
-    /** how many files a build compiles at once, from the phone check. */
-    private int buildJobs = 1;
-    private boolean building;
-    private Uri buildFolder;
-    private final List<Document> foundRoms = new ArrayList<>();
-    private final List<CheckBox> romChecks = new ArrayList<>();
-    private LinearLayout romList, progressBox;
-    private TextView folderLabel, keysLabel, currentLabel, totalLabel, noteLabel, failuresLabel, listHelp;
-    /** the list shows the games built already, to build again, not a folder's. */
-    private boolean updating;
-    private final List<File> rebuilding = new ArrayList<>();
-    private Button updateButton;
-    private ProgressBar currentBar, totalBar;
-    private Button folderButton, selectAll, startButton;
-
-    /** the phone check, then the build page: refused on a phone too weak, warned on one that may struggle. */
-    private void buildGames() {
-        if (building || busyBuilding()) {
-            showBuild(true);
-            return;
-        }
-        String[] verdict;
-        try {
-            verdict = Builder.judge().split("\n", 3);
-        } catch (LinkageError error) {
-            Toast.makeText(this, "Building isn't in this version of the app", Toast.LENGTH_LONG).show();
-            return;
-        }
-        buildJobs = Integer.parseInt(verdict[1]);
-        if ("blocked".equals(verdict[0])) {
-            new AlertDialog.Builder(this).setTitle("This phone can't build games")
-                    .setMessage(verdict[2] + ".\n\nBuild them on a PC with Pocket Native's kit, with \"Build games only\" ticked, then use Add game.")
-                    .setPositiveButton("OK", null).show();
-        } else if ("warned".equals(verdict[0])) {
-            new AlertDialog.Builder(this).setTitle("This phone may struggle to build games").setMessage(verdict[2] + ".")
-                    .setPositiveButton("Build anyway", (dialog, which) -> showBuild(true))
-                    .setNegativeButton("Cancel", null).show();
-        } else {
-            showBuild(true);
-        }
-    }
-
-    private void showBuild(boolean shown) {
-        devicePage.setVisibility(View.GONE);
-        deviceButton.setSelected(false);
-        buildPage.setVisibility(shown ? View.VISIBLE : View.GONE);
-        gamesPage.setVisibility(shown ? View.GONE : View.VISIBLE);
-        buildButton.setSelected(shown);
-        if (!shown) {
-            refresh();
-            return;
-        }
-        if (romList == null) {
-            makeBuildPage();
-            showList();
-        }
-        keysLabel.setText(keysFile().isFile() ? "Console keys: added" : "Console keys: none, needed for .cia files and encrypted games");
-        if (!building && busyBuilding()) {
-            currentLabel.setText("Games are building in the background, their progress is in the notification");
-            progressBox.setVisibility(View.VISIBLE);
-        }
-    }
-
-    private TextView text(String words, int sp, int color) {
-        TextView view = new TextView(this);
-        view.setText(words);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        view.setTextColor(color);
-        view.setPadding(0, dp(6), 0, dp(6));
-        return view;
-    }
-
-    private ProgressBar bar() {
-        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(1000);
-        return bar;
-    }
-
-    private void makeBuildPage() {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(16), dp(8), dp(16), dp(24));
-        LinearLayout title = new LinearLayout(this);
-        title.setOrientation(LinearLayout.HORIZONTAL);
-        title.setGravity(Gravity.CENTER_VERTICAL);
-        title.addView(text("Build games", 22, Color.WHITE), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        updateButton = button("Update games", v -> {
-            updating = !updating;
-            showList();
-        });
-        title.addView(updateButton);
-        page.addView(title);
-        listHelp = text("", 15, 0xFFBBBBBB);
-        page.addView(listHelp);
-        folderButton = button("Choose a folder", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), BUILD_FOLDER));
-        page.addView(folderButton);
-        folderLabel = text("No folder chosen yet", 15, 0xFFBBBBBB);
-        page.addView(folderLabel);
-        CheckBox precache = new CheckBox(this);
-        precache.setText("Precache shaders");
-        precache.setTextColor(Color.WHITE);
-        precache.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        precache.setChecked(prefs().getBoolean("build_precache", true));
-        precache.setOnCheckedChangeListener((box, checked) -> prefs().edit().putBoolean("build_precache", checked).apply());
-        page.addView(precache);
-        page.addView(text("Works out the shaders a game's 3D models need, for it to build them the first time it starts instead of while you play. That first start takes longer.", 13, 0xFF999999));
-        keysLabel = text("", 15, 0xFFBBBBBB);
-        page.addView(keysLabel);
-        page.addView(button("Add console keys (aes_keys.txt)", v -> startActivityForResult(openable(), PICK_KEYS)));
-        selectAll = button("Select all", v -> {
-            boolean all = romChecks.stream().allMatch(CheckBox::isChecked);
-            romChecks.forEach(check -> check.setChecked(!all));
-        });
-        selectAll.setVisibility(View.GONE);
-        page.addView(selectAll);
-        romList = new LinearLayout(this);
-        romList.setOrientation(LinearLayout.VERTICAL);
-        page.addView(romList);
-        startButton = button("Start", v -> startBuilds());
-        startButton.setEnabled(false);
-        page.addView(startButton);
-        progressBox = new LinearLayout(this);
-        progressBox.setOrientation(LinearLayout.VERTICAL);
-        progressBox.setVisibility(View.GONE);
-        currentLabel = text("", 16, Color.WHITE);
-        currentBar = bar();
-        totalLabel = text("", 16, Color.WHITE);
-        totalBar = bar();
-        noteLabel = text("", 13, 0xFF999999);
-        failuresLabel = text("", 14, 0xFFE07070);
-        for (View view : new View[] {currentLabel, currentBar, totalLabel, totalBar, noteLabel, failuresLabel}) {
-            progressBox.addView(view);
-        }
-        page.addView(progressBox);
-        page.addView(button("Back to games", v -> showBuild(false)));
-        buildPage.addView(page);
-        // the folder chosen last time, while the app may still read it
-        String last = prefs().getString("build_folder", null);
-        if (last != null) {
-            Uri folder = Uri.parse(last);
-            for (android.content.UriPermission granted : getContentResolver().getPersistedUriPermissions()) {
-                if (granted.getUri().equals(folder) && granted.isReadPermission()) {
-                    scanFolder(folder);
-                }
-            }
-        }
-    }
-
-    /** the games in a chosen folder and the folders in it, listed with a box each. */
-    private void scanFolder(Uri tree) {
-        buildFolder = tree;
-        folderLabel.setText("Looking for games...");
-        new Thread(() -> {
-            List<Document> found = new ArrayList<>();
-            findRoms(tree, DocumentsContract.getTreeDocumentId(tree), 0, found);
-            Collections.sort(found, (a, b) -> a.name.compareToIgnoreCase(b.name));
-            runOnUiThread(() -> {
-                foundRoms.clear();
-                foundRoms.addAll(found);
-                String name = DocumentsContract.getTreeDocumentId(tree);
-                name = name.substring(name.lastIndexOf(':') + 1);
-                folderLabel.setText(found.isEmpty() ? "No 3DS games in " + name : found.size() + (found.size() == 1 ? " game" : " games") + " in " + name + ". Tick the ones to build.");
-                showList();
-            });
-        }).start();
-    }
-
-    /** the list as the mode has it: a folder's games to build, or the ones built already to build again. */
-    private void showList() {
-        romChecks.clear();
-        romList.removeAllViews();
-        folderButton.setVisibility(updating ? View.GONE : View.VISIBLE);
-        folderLabel.setVisibility(updating ? View.GONE : View.VISIBLE);
-        updateButton.setText(updating ? "New games" : "Update games");
-        updateButton.setSelected(updating);
-        List<String> labels = new ArrayList<>();
-        List<Boolean> ticked = new ArrayList<>();
-        if (updating) {
-            // the games an older Pocket Native built first, ticked
-            String now = version();
-            rebuilding.clear();
-            rebuilding.addAll(games);
-            Collections.sort(rebuilding, (a, b) -> Boolean.compare(now.equals(builtWith(a)), now.equals(builtWith(b))));
-            for (File folder : rebuilding) {
-                String with = builtWith(folder);
-                labels.add(name(folder) + "  (" + (with.isEmpty() ? "version not known" : "built with " + with) + ")");
-                ticked.add(!now.equals(with));
-            }
-            listHelp.setText(rebuilding.isEmpty() ? "No games yet: build some first."
-                    : "Your games, built again with this version of Pocket Native, for its fixes and with what each learned while you played: the shaders it built and the places it interpreted. Saves stay.");
-        } else {
-            for (Document rom : foundRoms) {
-                labels.add(rom.name + "  (" + String.format("%.1f GB", rom.size / 1e9) + ")");
-                ticked.add(false);
-            }
-            listHelp.setText("Choose a folder with your 3DS games (.3ds, .cci, .cia, .zcci, .zcia). The folders inside it are searched too.");
-        }
-        for (int i = 0; i < labels.size(); i++) {
-            CheckBox check = new CheckBox(this);
-            check.setText(labels.get(i));
-            check.setTextColor(Color.WHITE);
-            check.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            check.setChecked(ticked.get(i));
-            check.setOnCheckedChangeListener((box, checked) -> updateStart());
-            romChecks.add(check);
-            romList.addView(check);
-        }
-        selectAll.setVisibility(labels.size() > 1 ? View.VISIBLE : View.GONE);
-        updateStart();
-    }
-
-    /** the version of Pocket Native that built a game here, empty when it wasn't noted. */
-    private static String builtWith(File folder) {
-        try {
-            return new String(readAll(new File(folder, "built.txt")), StandardCharsets.UTF_8).trim();
-        } catch (IOException error) {
-            return "";
-        }
-    }
-
-    private void findRoms(Uri tree, String parent, int depth, List<Document> found) {
-        for (Document document : children(tree, parent)) {
-            String name = document.name.toLowerCase();
-            if (document.folder) {
-                if (depth < 4) {
-                    findRoms(tree, document.id, depth + 1, found);
-                }
-            } else if (java.util.Arrays.stream(ROM_KINDS).anyMatch(name::endsWith)) {
-                found.add(document);
-            }
-        }
-    }
-
-    private void updateStart() {
-        long ticked = romChecks.stream().filter(CheckBox::isChecked).count();
-        startButton.setEnabled(ticked > 0 && !building);
-        startButton.setText(ticked > 1 ? "Start, " + ticked + " games" : "Start");
-    }
-
-    /** the ticked games built one after another by Builder, in its own process, its progress coming back here. */
-    private void startBuilds() {
-        ArrayList<String> uris = new ArrayList<>(), names = new ArrayList<>();
-        int cia = 0;
-        for (int i = 0; i < romChecks.size(); i++) {
-            if (romChecks.get(i).isChecked() && updating) {
-                File folder = rebuilding.get(i);
-                uris.add(Uri.fromFile(new File(folder, "game.3ds")).toString());
-                names.add(name(folder));
-            } else if (romChecks.get(i).isChecked()) {
-                Document rom = foundRoms.get(i);
-                uris.add(DocumentsContract.buildDocumentUriUsingTree(buildFolder, rom.id).toString());
-                names.add(rom.name);
-                cia += rom.name.toLowerCase().matches(".*\\.z?cia$") ? 1 : 0;
-            }
-        }
-        if (cia > 0 && !keysFile().isFile()) {
-            new AlertDialog.Builder(this).setTitle("Console keys needed")
-                    .setMessage(cia + (cia == 1 ? " of these is a .cia" : " of these are .cia files") + ", which can't be built without your console's keys. Add them with \"Add console keys\", or untick those games.")
-                    .setPositiveButton("OK", null).show();
-            return;
-        }
-        List<File> volumes = volumes();
-        if (volumes.isEmpty()) {
-            Toast.makeText(this, "No storage to put the games on", Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 0);
-        }
-        Intent build = new Intent(this, Builder.class)
-                .putStringArrayListExtra("roms", uris)
-                .putStringArrayListExtra("names", names)
-                .putExtra("keys", keysFile().isFile() ? keysFile().getPath() : null)
-                .putExtra("jobs", buildJobs)
-                .putExtra("precache", prefs().getBoolean("build_precache", true))
-                .putExtra("games", new File(volumes.get(0), "games").getPath())
-                .putExtra("receiver", progress)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startForegroundService(build);
-        building = true;
-        folderButton.setEnabled(false);
-        updateStart();
-        failuresLabel.setText("");
-        progressBox.setVisibility(View.VISIBLE);
-        currentLabel.setText("Starting...");
-        currentBar.setIndeterminate(true);
-        totalLabel.setText(names.size() > 1 ? "All " + names.size() + " games" : "");
-        totalBar.setVisibility(names.size() > 1 ? View.VISIBLE : View.GONE);
-        totalBar.setProgress(0);
-    }
-
-    /** what Builder says as it goes: a game's progress, a game done, the queue done. */
-    private final ResultReceiver progress = new ResultReceiver(new Handler(Looper.getMainLooper())) {
-        @Override
-        protected void onReceiveResult(int code, Bundle data) {
-            if (currentLabel == null) {
-                return;
-            }
-            int index = data.getInt("index"), count = data.getInt("count");
-            String name = data.getString("name", "");
-            if (code == PROGRESS) {
-                int done = data.getInt("done"), of = data.getInt("of");
-                currentLabel.setText("Building " + name + (count > 1 ? " (" + (index + 1) + " of " + count + ")" : ""));
-                currentBar.setIndeterminate(of == 0);
-                if (of > 0) {
-                    currentBar.setProgress(done * 1000 / of);
-                }
-                totalBar.setProgress((int) ((index + (of > 0 ? (double) done / of : 0)) * 1000 / count));
-                totalLabel.setText(count > 1 ? index + " of " + count + " games done" : "");
-                if (data.getString("note") != null) {
-                    noteLabel.setText(data.getString("note"));
-                }
-            } else if (code == GAME_DONE) {
-                String error = data.getString("error");
-                if (error != null) {
-                    failuresLabel.append(name + ": " + error + "\n");
-                }
-                takeBuiltQuietly();
-            } else if (code == FINISHED) {
-                building = false;
-                folderButton.setEnabled(true);
-                int built = data.getInt("built");
-                currentBar.setIndeterminate(false);
-                currentBar.setProgress(1000);
-                totalBar.setProgress(1000);
-                currentLabel.setText(built == count ? (count == 1 ? "Built. " : "All " + count + " built. ") + "Back to games to play." : "Built " + built + " of " + count + ".");
-                totalLabel.setText("");
-                noteLabel.setText(failuresLabel.length() > 0 ? "The build's log is build.log beside the games." : "");
-                updateStart();
-            }
-        }
-    };
-
-    /** whether the builder's process is up, building. */
-    private boolean busyBuilding() {
-        ActivityManager manager = getSystemService(ActivityManager.class);
-        for (ActivityManager.RunningAppProcessInfo process : manager.getRunningAppProcesses()) {
-            // a process left cached after a build isn't building
-            if (process.processName.endsWith(":builder") && process.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private File keysFile() {
-        return new File(getFilesDir(), "aes_keys.txt");
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        // a builder that died never said it finished
-        if (building && !busyBuilding()) {
-            building = false;
-            folderButton.setEnabled(true);
-            updateStart();
-        }
-        // while the page builds, it takes each game in as it is done
-        if (!building) {
-            takeBuilt();
-        }
-    }
-
-    /** the games built here since, taken in without a dialog, the list refreshed. */
-    private void takeBuiltQuietly() {
-        new Thread(() -> {
-            synchronized (INCOMING) {
-                for (File volume : volumes()) {
-                    File[] found = new File(volume, "games").listFiles((dir, name) -> name.startsWith(".built-"));
-                    for (File folder : found == null ? new File[0] : found) {
-                        File incoming = new File(folder.getParentFile(), ".incoming");
-                        deleteAll(incoming);
-                        try {
-                            if (folder.renameTo(incoming)) {
-                                settle(incoming);
+                    for (File folder : folders) {
+                        if (new File(folder, "game.3ds").isFile() && new File(folder, "title.so").isFile()) {
+                            progress.at("Adding " + folder.getName(), 0, 0);
+                            if (settle(this, folder, new File(volume, "games"))) {
+                                count++;
                             }
-                        } catch (IOException error) {
-                            deleteAll(incoming);
                         }
                     }
                 }
             }
-            runOnUiThread(this::refresh);
-        }).start();
+            return count == 0 ? "No new games in the card's Pocket Native folder" : added(count);
+        });
     }
 
-    /** the games built here since, taken in as an added one is. */
-    private void takeBuilt() {
-        List<File> built = new ArrayList<>();
-        for (File volume : volumes()) {
-            File[] found = new File(volume, "games").listFiles((dir, name) -> name.startsWith(".built-"));
-            if (found != null) {
-                Collections.addAll(built, found);
-            }
-        }
-        if (built.isEmpty()) {
-            return;
-        }
-        inBackground("Adding", progress -> withCleanUp(() -> {
-            for (File folder : built) {
-                File incoming = new File(folder.getParentFile(), ".incoming");
-                deleteAll(incoming);
-                if (!folder.renameTo(incoming)) {
-                    throw new IOException("could not take in " + folder.getName());
-                }
-                settle(incoming);
-            }
-            return built.size() == 1 ? "Added the game built here" : "Added " + built.size() + " games built here";
-        }));
+    private void addGame() {
+        padDialog(new AlertDialog.Builder(this)
+                .setTitle("Choose built games")
+                .setItems(new String[] {"Folder from the PC kit", "Game pack file"}, (dialog, which) -> {
+                    Intent pick = new Intent(which == 0 ? Intent.ACTION_OPEN_DOCUMENT_TREE : Intent.ACTION_OPEN_DOCUMENT);
+                    if (which == 1) {
+                        pick.addCategory(Intent.CATEGORY_OPENABLE);
+                        pick.setType("*/*");
+                    }
+                    try {
+                        startActivityForResult(pick, which == 0 ? ADD_FOLDER : ADD_PACK);
+                    } catch (ActivityNotFoundException error) {
+                        Toast.makeText(this, "File picker unavailable. Use Add card games.", Toast.LENGTH_LONG).show();
+                    }
+                })
+                .show());
     }
 
     @Override
@@ -875,26 +527,9 @@ public final class Launcher extends Activity {
         }
         Uri uri = data.getData();
         if (request == ADD_FOLDER) {
-            inBackground("Adding", progress -> withCleanUp(() -> added(importFolder(uri, progress))));
+            inBackground("Adding", progress -> added(importFolder(uri, progress)));
         } else if (request == ADD_PACK) {
-            inBackground("Adding", progress -> withCleanUp(() -> added(importPack(uri, progress))));
-        } else if (request == BUILD_FOLDER) {
-            try {
-                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } catch (SecurityException ignored) {
-                // read while the app runs
-            }
-            prefs().edit().putString("build_folder", uri.toString()).apply();
-            scanFolder(uri);
-        } else if (request == PICK_KEYS) {
-            inBackground("Adding", progress -> {
-                InputStream in = getContentResolver().openInputStream(uri);
-                if (in == null) {
-                    throw new IOException("could not open it");
-                }
-                copy(in, keysFile(), "the keys", -1, null);
-                return "Added your console's keys";
-            });
+            inBackground("Adding", progress -> added(importPack(uri, progress)));
         }
     }
 
@@ -908,7 +543,7 @@ public final class Launcher extends Activity {
     }
 
     private static String added(int count) {
-        return count == 0 ? "No game there: a game's folder holds game.3ds and title.so" : count == 1 ? "Added a game" : "Added " + count + " games";
+        return count == 0 ? "No new games found. A build needs game.3ds and title.so." : count == 1 ? "Added a game" : "Added " + count + " games";
     }
 
     /** runs work off the main thread with a progress bar, then says how it went. */
@@ -930,16 +565,15 @@ public final class Launcher extends Activity {
                     label.setText(what);
                     bar.setProgress(total > 0 ? (int) (done * 1000 / total) : 0);
                 }));
-            } catch (IOException error) {
-                outcome = "That did not work: " + error.getMessage();
+            } catch (IOException | SecurityException error) {
+                outcome = "That did not work - " + error.getMessage();
             }
             String shown = outcome;
             runOnUiThread(() -> {
                 dialog.dismiss();
-                if (shown != null) {
                 Toast.makeText(this, shown, Toast.LENGTH_LONG).show();
-            }
                 refresh();
+                getContentResolver().notifyChange(GamesProvider.GAMES, null);
             });
         }).start();
     }
@@ -978,6 +612,7 @@ public final class Launcher extends Activity {
     private int importFolder(Uri tree, Progress progress) throws IOException {
         List<List<Document>> found = new ArrayList<>();
         findGames(tree, DocumentsContract.getTreeDocumentId(tree), 0, found);
+        int count = 0;
         for (List<Document> game : found) {
             Document rom = null, code = null, font = null;
             List<Document> mii = new ArrayList<>();
@@ -999,16 +634,18 @@ public final class Launcher extends Activity {
                 copy(open(tree, font.id), new File(new File(incoming, "sysdata"), "shared_font.bin"), "system font", font.size, progress);
             }
             for (Document document : game) {
-                if (document.name.startsWith("vertex/")) {
+                if (document.name.matches("vertex/(vertex\\.txt|precache\\.txt|[0-9A-Fa-f]+\\.pica)")) {
                     copy(open(tree, document.id), new File(incoming, document.name), "the game's shader list", document.size, progress);
                 }
             }
             for (Document parts : mii) {
                 copy(open(tree, parts.id), new File(new File(incoming, "sysdata"), parts.name), "Mii parts", parts.size, progress);
             }
-            settle(incoming);
+            if (settle(this, incoming, incoming.getParentFile())) {
+                count++;
+            }
         }
-        return found.size();
+        return count;
     }
 
     private void findGames(Uri tree, String parent, int depth, List<List<Document>> found) {
@@ -1075,19 +712,15 @@ public final class Launcher extends Activity {
                     code = true;
                 } else if ("shared_font.bin".equals(name)) {
                     copy(zip, new File(new File(incoming, "sysdata"), name), "system font", entry.getSize(), progress);
-                } else if (entry.getName().contains("/vertex/") && !entry.isDirectory()) {
+                } else if (entry.getName().contains("/vertex/")
+                        && name.matches("vertex\\.txt|precache\\.txt|[0-9A-Fa-f]+\\.pica") && !entry.isDirectory()) {
                     copy(zip, new File(new File(incoming, "vertex"), name), "the game's shader list", entry.getSize(), progress);
                 } else if (miiParts(name)) {
                     copy(zip, new File(new File(incoming, "sysdata"), name), "Mii parts", entry.getSize(), progress);
                 }
             }
         }
-        if (!rom || !code) {
-            deleteAll(incoming);
-            return 0;
-        }
-        settle(incoming);
-        return 1;
+        return rom && code && settle(this, incoming, incoming.getParentFile()) ? 1 : 0;
     }
 
     /** the Mii parts the kit puts beside the system font, experimental. */
@@ -1095,80 +728,45 @@ public final class Launcher extends Activity {
         return "CFL_Res.dat".equals(name) || "CFL_Res.placeholder.dat".equals(name);
     }
 
-    private interface Adding {
-        String run() throws IOException;
-    }
-
-    /** adding a game, the folder it was coming into gone if it failed. */
-    private String withCleanUp(Adding adding) throws IOException {
-        synchronized (INCOMING) {
-            try {
-                return adding.run();
-            } catch (IOException error) {
-                for (File volume : volumes()) {
-                    deleteAll(new File(new File(volume, "games"), ".incoming"));
-                }
-                throw error;
-            }
-        }
-    }
-
-    /** the one .incoming folder, a game coming in at a time. */
-    private static final Object INCOMING = new Object();
-
-    /** an empty folder to copy a game into, on the volume games go on. */
+    /** A fresh temporary folder keeps an interrupted import out of the library. */
     private File incoming() throws IOException {
-        List<File> volumes = volumes();
+        List<File> volumes = GameLibrary.volumes(this);
         if (volumes.isEmpty()) {
-            throw new IOException("no storage to put it on");
+            throw new IOException("No storage for the game");
         }
-        File folder = new File(new File(volumes.get(0), "games"), ".incoming");
-        deleteAll(folder);
-        if (!folder.mkdirs()) {
-            throw new IOException("could not make " + folder);
-        }
-        return folder;
+        File games = new File(volumes.get(0), "games");
+        Files.createDirectories(games.toPath());
+        return Files.createTempDirectory(games.toPath(), ".incoming-").toFile();
     }
 
-    /** an incoming game in its place: its folder named by its title id, its code read only in the app's own storage. */
-    private void settle(File incoming) throws IOException {
-        String id = titleId(new File(incoming, "game.3ds"));
-        File code = codeFor(id);
-        code.getParentFile().mkdirs();
-        // the old code stays until the new is all there
-        File part = new File(code.getPath() + ".part");
-        part.delete();
-        File copied = new File(incoming, "title.so");
-        try (InputStream in = new FileInputStream(copied)) {
-            copy(in, part, "title.so", copied.length(), null);
-        }
-        part.setReadOnly();
-        if (!part.renameTo(code)) {
-            part.delete();
-            throw new IOException("could not put the game's code in place");
-        }
-        copied.delete();
-        banner(new File(incoming, "game.3ds"), incoming);
-        File folder = new File(incoming.getParentFile(), id);
-        if (folder.isDirectory()) {
-            // a game added again keeps its saves and settings
-            for (String name : new String[] {"game.3ds", "sysdata", "name.txt", "icon.png", "built.txt"}) {
-                File old = new File(folder, name);
-                deleteAll(old);
-                File fresh = new File(incoming, name);
-                if (fresh.exists() && !fresh.renameTo(old)) {
-                    throw new IOException("could not move " + name);
-                }
+    static boolean settle(Context context, File incoming, File games) throws IOException {
+        synchronized (GameLibrary.class) {
+            File rom = new File(incoming, "game.3ds");
+            String id = GameLibrary.titleId(rom);
+            File folder = new File(games, id);
+            if (GameLibrary.find(context, id) != null || folder.exists()) {
+                return false;
             }
-            deleteAll(incoming);
-        } else if (!incoming.renameTo(folder)) {
-            throw new IOException("could not move it into place");
+            File source = new File(incoming, "title.so");
+            GameLibrary.checkCode(source);
+            Files.createDirectories(games.toPath());
+            File code = GameLibrary.code(context, folder);
+            Files.createDirectories(code.getParentFile().toPath());
+            File part = File.createTempFile(id, ".part", code.getParentFile());
+            try {
+                copy(new FileInputStream(source), part, "title.so", source.length(), null);
+                if (!part.setReadOnly() || !part.renameTo(code)) {
+                    throw new IOException("Could not stage the game's code");
+                }
+                banner(rom, incoming);
+                if (!incoming.renameTo(folder)) {
+                    throw new IOException("Could not move the build into the game library");
+                }
+                return true;
+            } finally {
+                part.delete();
+            }
         }
-    }
-
-    /** in copied to a file, its folders made, for Builder. */
-    static void copyFile(InputStream in, File to) throws IOException {
-        copy(in, to, "", -1, null);
     }
 
     private static void copy(InputStream in, File to, String what, long total, Progress progress) throws IOException {
@@ -1185,35 +783,10 @@ public final class Launcher extends Activity {
                     shown = done;
                 }
             }
-        }
-        if (!(in instanceof ZipInputStream)) {
-            in.close();
-        }
-    }
-
-    static void deleteAll(File file) {
-        File[] inside = file.listFiles();
-        if (inside != null) {
-            for (File child : inside) {
-                deleteAll(child);
+        } finally {
+            if (!(in instanceof ZipInputStream)) {
+                in.close();
             }
-        }
-        file.delete();
-    }
-
-    /** the title id in a decrypted .3ds's header, as 16 hex digits. */
-    private static String titleId(File rom) throws IOException {
-        try (RandomAccessFile in = new RandomAccessFile(rom, "r")) {
-            byte[] header = new byte[0x110];
-            in.readFully(header);
-            if (header[0x100] != 'N' || header[0x101] != 'C' || header[0x102] != 'S' || header[0x103] != 'D') {
-                throw new IOException("game.3ds is not a decrypted .3ds");
-            }
-            long id = 0;
-            for (int i = 7; i >= 0; i--) {
-                id = (id << 8) | (header[0x108 + i] & 0xFF);
-            }
-            return String.format("%016X", id);
         }
     }
 
@@ -1283,31 +856,34 @@ public final class Launcher extends Activity {
     }
 
     /** the profiles in the app, unpacked into its own storage once a version. */
-    private void unpackProfiles() {
-        File titles = new File(getFilesDir(), "titles");
-        String version = version();
-        if (version.equals(prefs().getString("profiles", "")) && titles.isDirectory()) {
+    static synchronized void unpackProfiles(Context context) throws IOException {
+        File titles = new File(context.getFilesDir(), "titles");
+        long updated;
+        try {
+            updated = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+        } catch (android.content.pm.PackageManager.NameNotFoundException missing) {
+            throw new IOException("Could not find the installed profiles", missing);
+        }
+        String version = Long.toString(updated);
+        SharedPreferences prefs = context.getSharedPreferences("launcher", Context.MODE_PRIVATE);
+        if (version.equals(prefs.getString("profiles", "")) && titles.isDirectory()) {
             return;
         }
-        deleteAll(titles);
-        try {
-            unpackAssets("titles", titles);
-            prefs().edit().putString("profiles", version).apply();
-        } catch (IOException ignored) {
-        }
+        unpackAssets(context, "titles", titles);
+        prefs.edit().putString("profiles", version).apply();
     }
 
     /** the assets in path, folders and all, into to. */
-    private void unpackAssets(String path, File to) throws IOException {
-        String[] inside = getAssets().list(path);
+    private static void unpackAssets(Context context, String path, File to) throws IOException {
+        String[] inside = context.getAssets().list(path);
         if (inside == null || inside.length == 0) {
-            try (InputStream in = getAssets().open(path)) {
+            try (InputStream in = context.getAssets().open(path)) {
                 copy(in, to, path, -1, null);
             }
             return;
         }
         for (String name : inside) {
-            unpackAssets(path + "/" + name, new File(to, name));
+            unpackAssets(context, path + "/" + name, new File(to, name));
         }
     }
 
@@ -1323,8 +899,6 @@ public final class Launcher extends Activity {
 
     /** the Device page in the game list's place, or the list back. */
     private void showDevice(boolean shown) {
-        buildPage.setVisibility(View.GONE);
-        buildButton.setSelected(false);
         devicePage.setVisibility(shown ? View.VISIBLE : View.GONE);
         gamesPage.setVisibility(shown ? View.GONE : View.VISIBLE);
         deviceButton.setSelected(shown);
@@ -1340,7 +914,7 @@ public final class Launcher extends Activity {
                 indexOf(orientations, prefs().getString("orientation", "auto")), true,
                 which -> prefs().edit().putString("orientation", orientations[which]).apply()));
         page.addView(choice("Touch controls", "Buttons and a circle pad on the screen. They hide while a gamepad is used.",
-                new String[] {"On", "Off"}, "false".equals(setting("touch_controls", "true")) ? 1 : 0, true,
+                new String[] {"On", "Off"}, "false".equals(setting("touch_controls", "false")) ? 1 : 0, true,
                 which -> putSetting("touch_controls", which == 0 ? "true" : "false")));
         String[] aspects = {"Original", "Integer", "FourThree", "SixteenTen", "SixteenNine", "Stretch"};
         page.addView(choice("Aspect ratio", "The screens' shape: as on the 3DS, scaled by whole pixels, the top one wider or narrower, or both stretched to fill.",
@@ -1398,7 +972,7 @@ public final class Launcher extends Activity {
                         .append(", status ").append(exit.getStatus()).append(", ").append(exit.getDescription()).append('\n');
             }
             File last = null;
-            for (File volume : volumes()) {
+            for (File volume : GameLibrary.volumes(this)) {
                 File[] folders = new File(volume, "games").listFiles();
                 for (File folder : folders == null ? new File[0] : folders) {
                     if (new File(folder, "data/log.txt").lastModified() > (last == null ? 0 : new File(last, "data/log.txt").lastModified())) {
@@ -1565,14 +1139,11 @@ public final class Launcher extends Activity {
     public void onBackPressed() {
         if (devicePage.getVisibility() == View.VISIBLE) {
             showDevice(false);
-        } else if (buildPage.getVisibility() == View.VISIBLE) {
-            showBuild(false);
+            deviceButton.requestFocus();
         } else {
             super.onBackPressed();
         }
     }
-
-    // ---- updating
 
     private String version() {
         try {
@@ -1582,112 +1153,4 @@ public final class Launcher extends Activity {
         }
     }
 
-    /** whether release version a, as 1.2.3, is newer than b. */
-    private static boolean newer(String a, String b) {
-        String[] x = a.split("\\."), y = b.split("\\.");
-        for (int i = 0; i < Math.max(x.length, y.length); i++) {
-            int p = i < x.length ? parse(x[i]) : 0, q = i < y.length ? parse(y[i]) : 0;
-            if (p != q) {
-                return p > q;
-            }
-        }
-        return false;
-    }
-
-    private static int parse(String number) {
-        try {
-            return Integer.parseInt(number.replaceAll("[^0-9]", ""));
-        } catch (NumberFormatException error) {
-            return 0;
-        }
-    }
-
-    private void update() {
-        Toast.makeText(this, "Looking for a new version...", Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
-            String message = null;
-            try {
-                HttpURLConnection connection = (HttpURLConnection) new URL(RELEASES).openConnection();
-                connection.setRequestProperty("Accept", "application/vnd.github+json");
-                JSONObject release;
-                try (InputStream in = connection.getInputStream()) {
-                    java.io.ByteArrayOutputStream text = new java.io.ByteArrayOutputStream();
-                    byte[] buffer = new byte[8192];
-                    int read;
-                    while ((read = in.read(buffer)) > 0) {
-                        text.write(buffer, 0, read);
-                    }
-                    release = new JSONObject(text.toString("UTF-8"));
-                }
-                String latest = release.getString("tag_name").replaceFirst("^v", "");
-                String apk = null;
-                JSONArray assets = release.getJSONArray("assets");
-                for (int i = 0; i < assets.length(); i++) {
-                    JSONObject asset = assets.getJSONObject(i);
-                    if (asset.getString("name").endsWith(".apk")) {
-                        apk = asset.getString("browser_download_url");
-                    }
-                }
-                if (!newer(latest, version())) {
-                    message = "Pocket Native " + version() + " is the latest";
-                } else if (apk == null) {
-                    message = "Pocket Native " + latest + " is out, but has no Android app yet";
-                } else {
-                    String url = apk;
-                    runOnUiThread(() -> new AlertDialog.Builder(this)
-                            .setTitle("Pocket Native " + latest)
-                            .setMessage("Download and install it? Your games and saves stay.")
-                            .setPositiveButton("Update", (dialog, which) -> download(url))
-                            .setNegativeButton("Not now", null)
-                            .show());
-                }
-            } catch (Exception error) {
-                message = "Could not reach GitHub: " + error.getMessage();
-            }
-            String shown = message;
-            if (shown != null) {
-                runOnUiThread(() -> Toast.makeText(this, shown, Toast.LENGTH_LONG).show());
-            }
-        }).start();
-    }
-
-    private void download(String url) {
-        inBackground("Updating", progress -> {
-            HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-            File apk = new File(getCacheDir(), "update.apk");
-            try (InputStream in = connection.getInputStream()) {
-                copy(in, apk, "the update", connection.getContentLengthLong(), progress);
-            }
-            PackageInstaller installer = getPackageManager().getPackageInstaller();
-            int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
-            try (PackageInstaller.Session session = installer.openSession(id)) {
-                try (OutputStream out = session.openWrite("pocket-native.apk", 0, apk.length()); InputStream in = new FileInputStream(apk)) {
-                    byte[] buffer = new byte[1 << 20];
-                    int read;
-                    while ((read = in.read(buffer)) > 0) {
-                        out.write(buffer, 0, read);
-                    }
-                    session.fsync(out);
-                }
-                Intent done = new Intent(this, Launcher.class).setAction("installed");
-                PendingIntent pending = PendingIntent.getActivity(this, 0, done, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-                session.commit(pending.getIntentSender());
-            }
-            return null;
-        });
-    }
-
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        playShortcut(intent);
-        // the installer asks the person first, through the intent it sends back
-        if ("installed".equals(intent.getAction())
-                && intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 0) == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            Intent confirm = (Intent) intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm != null) {
-                startActivity(confirm);
-            }
-        }
-    }
 }

@@ -26,6 +26,9 @@ usage, 3dsrecomp analyze <rom>
        3dsrecomp learn <rom> <a run's shaders.txt> <title list>
        3dsrecomp decrypt <.cia or .3ds> <out.3ds> [--keys <aes_keys.txt>]
        3dsrecomp kit <rom> <out> [--kit <dir>] [--work <dir>] [--keys <aes_keys.txt>] [--precache] [--game-only] [--prepare | --finish]
+       3dsrecomp console-prepare <rom> <work> [--kit <titles dir>] [--keys <aes_keys.txt>]
+       3dsrecomp console-compile <work>
+       3dsrecomp console-finish <work>
 
 build without a dir works in the cache and installs the library where
 Zakuro finds it on its own. shaders with precache also lists the shaders
@@ -87,6 +90,13 @@ fn main() {
         }
     }
     match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        ["console-prepare", rom, work] => console_result(recomp3ds::console::prepare(
+            Path::new(rom), Path::new(work), options.kit.as_deref(), options.keys.as_deref(), &print_event)),
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        ["console-compile", work] => console_result(recomp3ds::console::compile(Path::new(work))),
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        ["console-finish", work] => console_result(recomp3ds::console::finish(Path::new(work))),
         ["analyze", rom] => analyze(rom),
         ["build", rom] => build(rom, None, &options),
         ["build", rom, dir] => build(rom, Some(Path::new(dir)), &options),
@@ -129,6 +139,14 @@ fn main() {
             eprintln!("{USAGE}");
             exit(2);
         }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn console_result(result: Result<(), String>) {
+    if let Err(why) = result {
+        eprintln!("ERROR\t{}", why.replace(['\n', '\r', '\t'], " "));
+        exit(1);
     }
 }
 

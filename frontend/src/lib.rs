@@ -96,7 +96,12 @@ fn apply_power(power: Power) {
 
 /// runs the frontend with the program's arguments, the ROM first, or
 /// --probe, the ROM and frames. Ends the process when the game is done.
-pub fn run(mut args: Vec<String>) {
+pub fn run(args: Vec<String>) {
+    run_with_settings(args, None, None);
+}
+
+/// Starts the game with the Android launcher's per-title presentation settings.
+pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, layout: Option<&str>) {
     let probing = args.first().is_some_and(|arg| arg == "--probe");
     if probing {
         args.remove(0);
@@ -149,6 +154,12 @@ pub fn run(mut args: Vec<String>) {
     // the layout this game was left in, over the one used last
     (settings.layout, settings.swapped) = (game.layout.unwrap_or(settings.layout), game.swapped.unwrap_or(settings.swapped));
     settings.frame_cap = game.frame_cap.unwrap_or(settings.frame_cap);
+    if let Some(cap @ (20 | 30 | 60)) = frame_cap {
+        settings.frame_cap = cap;
+    }
+    if let Some((layout, swapped)) = layout.and_then(launcher_layout) {
+        (settings.layout, settings.swapped) = (layout, swapped);
+    }
     // the menu's rotation over ZAKURO_PANEL_ROTATE, before the panel starts
     let rotate = match settings.rotation {
         Rotation::Auto => None,
@@ -825,3 +836,16 @@ fn overlays(overlay: &Option<Arc<Overlay>>, controls: &Option<Arc<Overlay>>) -> 
 /// what a program around the frontend does with the exit code as a game
 /// ends, before the process does: an Android activity finishes with it.
 pub static BEFORE_EXIT: std::sync::OnceLock<fn(i32)> = std::sync::OnceLock::new();
+
+fn launcher_layout(choice: &str) -> Option<(Layout, bool)> {
+    Some(match choice {
+        "big_top" => (Layout::BigTop, false),
+        "swapped" => (Layout::BigTop, true),
+        "top_only" => (Layout::TopOnly, false),
+        "bottom_only" => (Layout::TopOnly, true),
+        "side_by_side" => (Layout::SideBySide, false),
+        "big_beside" => (Layout::BigBeside, false),
+        "original" => (Layout::Original, false),
+        _ => return None,
+    })
+}

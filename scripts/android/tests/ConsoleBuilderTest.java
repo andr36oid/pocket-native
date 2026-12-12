@@ -1,0 +1,76 @@
+package io.github.pocketnative;
+
+import java.io.EOFException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/** Host-only checks for the build estimate and cartridge inspection. */
+public final class ConsoleBuilderTest {
+    public static void main(String[] args) throws Exception {
+        check(!BuildMemory.sufficient(512L * 1024 * 1024), "512 MiB clone cannot start a build");
+        check(!BuildMemory.sufficient(BuildMemory.MINIMUM_BYTES - 1), "just below the build threshold");
+        check(BuildMemory.sufficient(BuildMemory.MINIMUM_BYTES), "exact build threshold");
+        check(BuildMemory.sufficient(1_003_684L * 1024), "Ultra measured memory passes");
+        check(BuildMemory.MESSAGE.contains("official Pocket Native app") &&
+                BuildMemory.MESSAGE.contains("Pocket Native kit on a PC"), "both off-device alternatives");
+        check(BuildTiming.minutes("0004000000054000", 0) == 19, "SM3DL estimate");
+        check(BuildTiming.minutes("0004000000055D00", 0) == 71, "Pokémon estimate");
+        check(BuildTiming.remaining(600_000, 120_000, 25, 100) == 360_000, "weighted ETA");
+        check(BuildTiming.remaining(600_000, 120_000, 100, 100) == 0, "completed ETA");
+        check(BuildTiming.remaining(600_000, 123_000, 0, 0) == 477_000, "initial ETA");
+
+        ByteBuffer image = ByteBuffer.allocate(0x390).order(ByteOrder.LITTLE_ENDIAN);
+        image.position(0x100);
+        image.put(new byte[] {'N', 'C', 'S', 'D'}).putInt(0x120, 1);
+        image.position(0x300);
+        image.put(new byte[] {'N', 'C', 'C', 'H'}).putLong(0x318, 0x0004000000054000L);
+        Path rom = Files.createTempFile("pocket-headers", ".cci");
+        try {
+            Files.write(rom, image.array());
+            try (FileChannel input = FileChannel.open(rom)) {
+                check("0004000000054000".equals(GameLibrary.titleId(input, false)), "encrypted cartridge estimate ID");
+            }
+            try {
+                GameLibrary.titleId(rom.toFile());
+                throw new AssertionError("encrypted ROM accepted as an installed build");
+            } catch (java.io.IOException expected) {
+                check(expected.getMessage().contains("encrypted"), "encryption validation");
+            }
+            image.put(0x38F, (byte) 4);
+            Files.write(rom, image.array());
+            check("0004000000054000".equals(GameLibrary.titleId(rom.toFile())), "decrypted cartridge ID");
+            Files.write(rom, new byte[0x100]);
+            try {
+                GameLibrary.titleId(rom.toFile());
+                throw new AssertionError("truncated ROM accepted");
+            } catch (EOFException expected) {
+                // The provider must skip this build.
+            }
+            ByteBuffer cia = ByteBuffer.allocate(0x360).order(ByteOrder.LITTLE_ENDIAN);
+            cia.putInt(0, 0x31).putInt(8, 0x21).putInt(12, 0x47).putInt(16, 0x250);
+            cia.order(ByteOrder.BIG_ENDIAN).putInt(0x100, 0x10004)
+                    .putLong(0x100 + 0x140 + 0x4C, 0x0004000000055D00L);
+            Files.write(rom, cia.array());
+            try (FileChannel input = FileChannel.open(rom)) {
+                check("0004000000055D00".equals(GameLibrary.ciaTitleId(input)), "CIA TMD title ID");
+            }
+            cia.order(ByteOrder.LITTLE_ENDIAN).putInt(16, 0x140);
+            Files.write(rom, cia.array());
+            try (FileChannel input = FileChannel.open(rom)) {
+                GameLibrary.ciaTitleId(input);
+                throw new AssertionError("TMD title read outside declared section");
+            } catch (EOFException expected) {
+                // A title ID must fit inside the metadata section.
+            }
+        } finally {
+            Files.delete(rom);
+        }
+    }
+
+    private static void check(boolean passed, String label) {
+        if (!passed) throw new AssertionError(label);
+    }
+}

@@ -1,6 +1,8 @@
-<p align="center"><img src="assets/logo/pocket-native.png" alt="" width="200"></p>
-
 # Pocket Native
+
+The andr36oid Android app can build games offline on the console and play
+builds from a phone or PC. See [Android on andr36oid](START_HERE.md#on-andr36oid)
+for the build and card setup.
 
 Nintendo 3DS games on cheap handhelds and Android, rebuilt for them
 instead of emulated.

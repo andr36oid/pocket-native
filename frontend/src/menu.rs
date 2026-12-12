@@ -661,8 +661,6 @@ impl Menu {
 pub fn preparing(canvas: &mut Canvas, (width, height): (u32, u32), done: usize, total: usize, remaining: Option<std::time::Duration>, loading: bool) {
     let (width, height) = (width as f32, height as f32);
     let centred = |canvas: &mut Canvas, size: usize, text: &str, y: f32, color: [u8; 3]| canvas.text(size, text, (width - canvas.measure(size, text)) / 2.0, y, rgba(color, 255), false);
-    let [logo_width, logo_height] = Canvas::logo_size();
-    canvas.logo(((width - logo_width) / 2.0).round(), height / 2.0 - 52.0 - logo_height, rgba(TEXT, 255));
     centred(canvas, BIG, if loading { "Loading shaders" } else { "Preparing shaders" }, height / 2.0 - 40.0, TEXT);
     let (left, right, top) = (width * 0.2, width * 0.8, height / 2.0);
     canvas.fill([left, top, right, top + 10.0], rgba([32, 48, 72], 255));
@@ -705,7 +703,7 @@ impl Status {
         let read = |path: &str| std::fs::read_to_string(path).ok().and_then(|text| text.trim().parse::<i64>().ok());
         let status = Status {
             fps: settings.show_fps.then(|| match read("/sys/class/thermal/thermal_zone0/temp") {
-                Some(milli) => format!("{fps} fps · {}°C", milli / 1000),
+                Some(milli) => format!("{fps} fps - {}°C", milli / 1000),
                 None => format!("{fps} fps"),
             }),
             battery: settings.show_clock.then(battery).flatten(),

@@ -187,16 +187,24 @@ fn base_command(compiler: &str, dir: &Path) -> Command {
 /// preprocessed and assembled as two: clang's driver runs a compile of
 /// more than one step through programs of its own.
 fn steps(compiler: &str, dir: &Path, source: &str) -> Vec<Command> {
-    let (path, object) = (dir.join(source), dir.join(source).with_extension("o"));
+    steps_to(compiler, dir, source, &dir.join(source).with_extension("o"))
+}
+
+pub(crate) fn checkpoint_steps(dir: &Path, source: &str, object: &Path) -> Vec<Command> {
+    steps_to(&compiler(), dir, source, object)
+}
+
+fn steps_to(compiler: &str, dir: &Path, source: &str, object: &Path) -> Vec<Command> {
+    let path = dir.join(source);
     let mut command = base_command(compiler, dir);
     if source.ends_with(".S") && std::env::var_os("RECOMP_LD").is_some_and(|ld| !ld.is_empty()) {
         let preprocessed = path.with_extension("pre.s");
         command.arg("-E").arg(&path).arg("-o").arg(&preprocessed);
         let mut assemble = base_command(compiler, dir);
-        assemble.arg("-c").arg(&preprocessed).arg("-o").arg(&object);
+        assemble.arg("-c").arg(&preprocessed).arg("-o").arg(object);
         return vec![command, assemble];
     }
-    command.arg("-c").arg(&path).arg("-o").arg(&object);
+    command.arg("-c").arg(&path).arg("-o").arg(object);
     vec![command]
 }
 
@@ -422,7 +430,7 @@ pub fn shared(objects: &[PathBuf], library: &Path) -> Result<(), String> {
 /// the link: ld.lld run itself, RECOMP_LD, where the compiler can't run it,
 /// as on Android, for the handhelds with nothing left to find at load time;
 /// else through the compiler.
-fn link_command(objects: &[PathBuf], library: &Path) -> Command {
+pub(crate) fn link_command(objects: &[PathBuf], library: &Path) -> Command {
     let objects = &linker_objects(objects, library);
     if let Some(ld) = std::env::var_os("RECOMP_LD").filter(|ld| !ld.is_empty()) {
         let mut command = program(ld);

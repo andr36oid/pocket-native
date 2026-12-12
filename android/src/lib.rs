@@ -17,8 +17,7 @@
 
 #![cfg(target_os = "android")]
 
-mod builder;
-
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
@@ -41,15 +40,19 @@ const TOUCHSCREEN: u32 = 0x0000_1002;
 #[no_mangle]
 fn android_main(app: AndroidApp) {
     let own = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/local/tmp/pocket-native"));
-    let folder = match game_extra(&app) {
+    let folder = match string_extra(&app, "game") {
         Ok(Some(folder)) => PathBuf::from(folder),
         // started without a game, from a shortcut to this activity
+        _ => std::process::exit(2),
+    };
+    let code = match string_extra(&app, "code") {
+        Ok(Some(path)) => PathBuf::from(path),
         _ => std::process::exit(2),
     };
     let data = folder.join("data");
     let _ = std::fs::create_dir_all(&data);
     let _ = std::fs::create_dir_all(own.join("config"));
-    set_up(&own, &folder, &data);
+    set_up(&own, &folder, &data, &code);
     std::panic::set_hook(Box::new(|info| {
         log::error!("{info}");
         let _ = std::fs::write("data/panic.txt", info.to_string());
@@ -94,10 +97,15 @@ fn android_main(app: AndroidApp) {
         let _ = std::thread::Builder::new().name("motion".into()).spawn(move || read_motion(&pad));
     }
     let rom = folder.join("game.3ds").to_string_lossy().into_owned();
-    let game = std::thread::Builder::new().name("game".into()).spawn(move || pocket_native::run(vec![rom])).expect("a thread for the game");
+    let cap = string_extra(&app, "launcher_frame_cap").ok().flatten().and_then(|value| value.parse().ok());
+    let layout = string_extra(&app, "launcher_screen_layout").ok().flatten();
+    let game = std::thread::Builder::new().name("game".into()).spawn(move || {
+        pocket_native::run_with_settings(vec![rom], cap, layout.as_deref())
+    }).expect("a thread for the game");
 
     let mut window = Some(window);
     let mut last_size = None;
+    let mut buttons = GamepadButtons::default();
     loop {
         app.poll_events(Some(Duration::from_millis(8)), |event| match event {
             // the app away holds the game still, back it goes on
@@ -128,7 +136,7 @@ fn android_main(app: AndroidApp) {
             ROTATION.store(display_rotation(&app), Ordering::Relaxed);
         }
         if let (Ok(mut events), Some(size)) = (app.input_events_iter(), size) {
-            while events.next(|event| handle(event, &pad, size)) {}
+            while events.next(|event| handle(event, &pad, size, &mut buttons)) {}
         }
         // run only returns when it panicked, it ends the process otherwise
         if game.is_finished() {
@@ -139,26 +147,13 @@ fn android_main(app: AndroidApp) {
 }
 
 /// the frontend's places and switches, as run.sh gives them on ArkOS.
-fn set_up(own: &Path, folder: &Path, data: &Path) {
+fn set_up(own: &Path, folder: &Path, data: &Path, code: &Path) {
     let _ = std::env::set_current_dir(folder);
     std::env::set_var("POCKET_NATIVE_LOG", data.join("log.txt"));
     std::env::set_var("ZAKURO_FAST", "1");
     std::env::set_var("ZAKURO_DATA", data);
-    if let Some(id) = folder.file_name() {
-        std::env::set_var("ZAKURO_RECOMPILED", own.join("code").join(id).with_extension("so"));
-    }
-    // where the game ran code its build missed, in its folder on the card as
-    // on ArkOS, which the kit's rebuild takes from games/<title id>: beside
-    // the code, in the app's own storage, nobody could copy it out
-    let hints = folder.join("title.hints");
-    if let Some(id) = folder.file_name() {
-        // what a game wrote beside its code before, copied over once
-        let before = own.join("code").join(id).with_extension("hints");
-        if !hints.exists() && std::fs::copy(&before, &hints).is_ok() {
-            let _ = std::fs::remove_file(&before);
-        }
-    }
-    std::env::set_var("ZAKURO_HINTS", hints);
+    std::env::set_var("ZAKURO_RECOMPILED", code);
+    std::env::set_var("ZAKURO_HINTS", folder.join("title.hints"));
     std::env::set_var("ZAKURO_SHADER_MANIFEST", data.join("shaders.txt"));
     std::env::set_var("ZAKURO_VERTEX_LIST", folder.join("vertex").join("vertex.txt"));
     std::env::set_var("POCKET_NATIVE_TITLES", own.join("titles"));
@@ -200,7 +195,7 @@ fn set_up(own: &Path, folder: &Path, data: &Path) {
 
 /// one event into the pad, handled when it was the gamepad's or the touch
 /// screen's, so that the system does not take B for back.
-fn handle(event: &InputEvent, pad: &std::sync::Mutex<Pad>, size: (i32, i32)) -> InputStatus {
+fn handle(event: &InputEvent, pad: &std::sync::Mutex<Pad>, size: (i32, i32), buttons: &mut GamepadButtons) -> InputStatus {
     match event {
         InputEvent::KeyEvent(key) => {
             let Some(code) = button(key.key_code()) else { return InputStatus::Unhandled };
@@ -208,13 +203,8 @@ fn handle(event: &InputEvent, pad: &std::sync::Mutex<Pad>, size: (i32, i32)) -> 
             // a phone's own back and menu keys leave the touch controls up
             pad.pad_used |= !matches!(key.key_code(), Keycode::Back | Keycode::Menu);
             match key.action() {
-                KeyAction::Down => {
-                    pad.keys.insert(code);
-                }
-                KeyAction::Up => {
-                    pad.keys.remove(&code);
-                    pad.let_go.insert(code);
-                }
+                KeyAction::Down => buttons.set_key(&mut pad, code, true),
+                KeyAction::Up => buttons.set_key(&mut pad, code, false),
                 _ => {}
             }
             InputStatus::Handled
@@ -266,11 +256,7 @@ fn handle(event: &InputEvent, pad: &std::sync::Mutex<Pad>, size: (i32, i32)) -> 
                     (DOWN, axis(Axis::HatY) > 0.5),
                 ];
                 for (code, down) in held {
-                    if down {
-                        pad.keys.insert(code);
-                    } else if !HATS_AS_KEYS.load(Ordering::Relaxed) {
-                        pad.keys.remove(&code);
-                    }
+                    buttons.set_axis(&mut pad, code, down);
                 }
                 InputStatus::Handled
             } else {
@@ -281,9 +267,41 @@ fn handle(event: &InputEvent, pad: &std::sync::Mutex<Pad>, size: (i32, i32)) -> 
     }
 }
 
-/// set once the d-pad has come as keys, after which the hat's axes no
-/// longer let go of keys the d-pad holds.
-static HATS_AS_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A button may arrive as a key and as an axis. Keep the two sources separate
+/// so motion on either stick cannot release a key held on the D-pad or trigger.
+#[derive(Default)]
+struct GamepadButtons {
+    keys: HashSet<u16>,
+    axes: HashSet<u16>,
+}
+
+impl GamepadButtons {
+    fn set_key(&mut self, pad: &mut Pad, code: u16, down: bool) {
+        Self::update(&mut self.keys, code, down);
+        self.apply(pad, code);
+    }
+
+    fn set_axis(&mut self, pad: &mut Pad, code: u16, down: bool) {
+        Self::update(&mut self.axes, code, down);
+        self.apply(pad, code);
+    }
+
+    fn update(source: &mut HashSet<u16>, code: u16, down: bool) {
+        if down {
+            source.insert(code);
+        } else {
+            source.remove(&code);
+        }
+    }
+
+    fn apply(&self, pad: &mut Pad, code: u16) {
+        if self.keys.contains(&code) || self.axes.contains(&code) {
+            pad.keys.insert(code);
+        } else if pad.keys.remove(&code) {
+            pad.let_go.insert(code);
+        }
+    }
+}
 
 /// an Android key as the R36S numbers it, which the frontend goes by.
 fn button(key: Keycode) -> Option<u16> {
@@ -302,15 +320,10 @@ fn button(key: Keycode) -> Option<u16> {
         Keycode::ButtonStart => START,
         // Back too, which a phone has in place of FN
         Keycode::ButtonMode | Keycode::Menu | Keycode::Back => FN,
-        Keycode::DpadUp | Keycode::DpadDown | Keycode::DpadLeft | Keycode::DpadRight => {
-            HATS_AS_KEYS.store(true, Ordering::Relaxed);
-            match key {
-                Keycode::DpadUp => UP,
-                Keycode::DpadDown => DOWN,
-                Keycode::DpadLeft => LEFT,
-                _ => RIGHT,
-            }
-        }
+        Keycode::DpadUp => UP,
+        Keycode::DpadDown => DOWN,
+        Keycode::DpadLeft => LEFT,
+        Keycode::DpadRight => RIGHT,
         _ => return None,
     };
     Some(code)
@@ -351,14 +364,14 @@ fn finish(code: i32) {
     }
 }
 
-/// the intent's "game" extra, the folder of the game to play.
-fn game_extra(app: &AndroidApp) -> Result<Option<String>, String> {
+/// A string extra from the private game activity.
+fn string_extra(app: &AndroidApp, key: &str) -> Result<Option<String>, String> {
     // SAFETY: the activity's VM and activity, which live as long as the app
     let (vm, activity) = unsafe { (JavaVM::from_raw(app.vm_as_ptr().cast()).map_err(|e| e.to_string())?, JObject::from_raw(app.activity_as_ptr().cast())) };
     let mut env = vm.attach_current_thread_permanently().map_err(|e| e.to_string())?;
     let extra = (|| -> jni::errors::Result<Option<String>> {
         let intent = env.call_method(&activity, "getIntent", "()Landroid/content/Intent;", &[])?.l()?;
-        let key = env.new_string("game")?;
+        let key = env.new_string(key)?;
         let value = env.call_method(&intent, "getStringExtra", "(Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&key)])?.l()?;
         if value.is_null() {
             return Ok(None);

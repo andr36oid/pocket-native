@@ -1,0 +1,143 @@
+package io.github.pocketnative;
+
+import android.content.Context;
+import android.net.Uri;
+import java.io.File;
+import java.io.IOException;
+import java.util.UUID;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** A persisted job and its compiler checkpoint. */
+final class BuildJob {
+    static final int COPY = 0, GENERATE = 1, COMPILE = 2, PACKAGE = 3, INSTALL = 4, COMPLETE = 5;
+    final Uri source;
+    final String name;
+    final String extension;
+    final long size;
+    final int estimateMinutes;
+    final String jobId;
+    String sourceTitle;
+    volatile File work;
+    int step;
+    String status = "queued";
+    String message = "";
+    String titleId = "";
+    String request = "";
+    long updatedAt;
+    long elapsedMs, compileMs, doneWeight, totalWeight, generationKib, compileKib, linkKib, packageKib;
+    int done, total;
+
+    BuildJob(Uri source, String name, String extension, long size, int estimateMinutes,
+             String jobId, String sourceTitle, File work) {
+        this.source = source;
+        this.name = name;
+        this.extension = extension;
+        this.size = size;
+        this.estimateMinutes = estimateMinutes;
+        this.jobId = jobId;
+        this.sourceTitle = sourceTitle;
+        this.work = work;
+    }
+
+    static BuildJob create(Uri uri, String name, String extension, long bytes, String id) {
+        return new BuildJob(uri, name, extension, bytes, BuildTiming.minutes(id, bytes),
+                UUID.randomUUID().toString(), id, null);
+    }
+
+    void chooseWork(Context context) throws IOException {
+        if (work != null) return;
+        for (File volume : GameLibrary.volumes(context)) {
+            if (volume.getUsableSpace() < Math.max(0, size) + 128L * 1024 * 1024) continue;
+            work = new File(new File(volume, ".console-builds"), jobId);
+            return;
+        }
+        throw new IOException("There is not enough space for a copy of this game and its build files");
+    }
+
+    JSONObject encode() throws JSONException {
+        return new JSONObject().put("source", source.toString()).put("name", name)
+                .put("extension", extension).put("size", size).put("estimate", estimateMinutes)
+                .put("job_id", jobId).put("source_title", sourceTitle).put("request", request)
+                .put("work", work == null ? "" : work.getPath()).put("updated_at", updatedAt)
+                .put("step", step).put("status", status).put("message", message).put("titleId", titleId)
+                .put("elapsed", elapsedMs).put("compileMs", compileMs).put("doneWeight", doneWeight)
+                .put("totalWeight", totalWeight).put("done", done).put("total", total)
+                .put("generationKib", generationKib).put("compileKib", compileKib)
+                .put("linkKib", linkKib).put("packageKib", packageKib);
+    }
+
+    static BuildJob decode(JSONObject data) throws JSONException {
+        String path = data.optString("work");
+        File work = path.isEmpty() ? null : new File(path);
+        BuildJob job = new BuildJob(Uri.parse(data.getString("source")), data.getString("name"),
+                data.getString("extension"), data.getLong("size"), data.getInt("estimate"),
+                data.optString("job_id", work == null ? "" : work.getName()),
+                data.optString("source_title"), work);
+        job.step = data.getInt("step");
+        job.status = data.getString("status");
+        job.message = data.optString("message");
+        job.titleId = data.optString("titleId");
+        job.request = data.optString("request");
+        job.updatedAt = data.optLong("updated_at");
+        job.elapsedMs = data.optLong("elapsed");
+        job.compileMs = data.optLong("compileMs");
+        job.doneWeight = data.optLong("doneWeight");
+        job.totalWeight = data.optLong("totalWeight");
+        job.generationKib = data.optLong("generationKib");
+        job.compileKib = data.optLong("compileKib");
+        job.linkKib = data.optLong("linkKib");
+        job.packageKib = data.optLong("packageKib");
+        job.done = data.optInt("done");
+        job.total = data.optInt("total");
+        return job;
+    }
+
+    File volume(Context context) throws IOException {
+        File parent = work.getCanonicalFile().getParentFile();
+        for (File volume : GameLibrary.volumes(context)) {
+            if (new File(volume, ".console-builds").getCanonicalFile().equals(parent)) return volume;
+        }
+        throw new IOException("Put the build's storage card back in and resume");
+    }
+
+    File pauseFile() { return new File(work, "pause"); }
+    File rom() { return new File(work, "source" + extension); }
+
+    String state() {
+        switch (request) {
+            case "pause": case "battery": return "pausing";
+            case "cancel": return "cancelling";
+            default: return status;
+        }
+    }
+
+    String stage() {
+        switch (step) {
+            case COPY: return "copy";
+            case GENERATE: return "generate";
+            case COMPILE: return done == total && total > 0 ? "link" : "compile";
+            case PACKAGE: return "package";
+            case INSTALL: return "install";
+            default: return "done";
+        }
+    }
+
+    String phase() {
+        switch (stage()) {
+            case "copy": return "Copying game";
+            case "generate": return "Generating code";
+            case "compile": return "Compiling code";
+            case "link": return "Linking game";
+            case "package": return "Finishing files";
+            case "install": return "Adding to library";
+            default: return "Ready to play";
+        }
+    }
+
+    long remainingSeconds() {
+        if (step > COMPILE || BuildQueuePolicy.terminal(status)) return -1;
+        long workTime = totalWeight > 0 ? compileMs : elapsedMs;
+        return (BuildTiming.remaining(estimateMinutes * 60_000L, workTime, doneWeight, totalWeight) + 999) / 1000;
+    }
+}

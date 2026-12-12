@@ -1,0 +1,62 @@
+package io.github.pocketnative;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import java.util.Set;
+
+final class TitleSettings {
+    private static final Set<String> LAYOUTS = Set.of("auto", "big_top", "swapped", "top_only",
+            "bottom_only", "side_by_side", "big_beside", "original");
+    // Add a title here after three full-speed gameplay runs with the cap at 60.
+    private static final Set<String> MEASURED_AT_60 = Set.of();
+
+    private TitleSettings() {}
+
+    static boolean validCap(int cap) {
+        return cap == 0 || cap == 20 || cap == 30 || cap == 60;
+    }
+
+    static boolean validLayout(String layout) {
+        return layout != null && LAYOUTS.contains(layout);
+    }
+
+    static int defaultCap(String title) {
+        return MEASURED_AT_60.contains(title) ? 60 : 30;
+    }
+
+    private static SharedPreferences file(Context context) {
+        return context.getSharedPreferences("yasaburo-title-settings", Context.MODE_PRIVATE);
+    }
+
+    static int cap(Context context, String title) {
+        return file(context).getInt(title + ".cap", 0);
+    }
+
+    static int effectiveCap(Context context, String title) {
+        int selected = cap(context, title);
+        return selected == 0 ? defaultCap(title) : selected;
+    }
+
+    static String layout(Context context, String title) {
+        return file(context).getString(title + ".layout", "auto");
+    }
+
+    static boolean set(Context context, String title, Bundle values) {
+        if (values == null || (!values.containsKey("frame_cap") && !values.containsKey("screen_layout"))) {
+            throw new IllegalArgumentException("Choose a frame cap or screen layout");
+        }
+        SharedPreferences.Editor edit = file(context).edit();
+        if (values.containsKey("frame_cap")) {
+            int cap = values.getInt("frame_cap", -1);
+            if (!validCap(cap)) throw new IllegalArgumentException("Invalid frame cap");
+            edit.putInt(title + ".cap", cap);
+        }
+        if (values.containsKey("screen_layout")) {
+            String layout = values.getString("screen_layout");
+            if (!validLayout(layout)) throw new IllegalArgumentException("Invalid screen layout");
+            edit.putString(title + ".layout", layout);
+        }
+        return edit.commit();
+    }
+}

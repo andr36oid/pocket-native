@@ -90,7 +90,16 @@ impl Prepared {
     pub fn save(&self, work: &Path) -> Result<(), String> {
         let mut text = format!("game\t{}\nid\t{}\ndir\t{}\nlibrary\t{}\n", self.game.display(), self.id, self.dir.display(), self.library.display());
         self.sources.iter().for_each(|source| text += &format!("source\t{source}\n"));
-        std::fs::write(Self::path(work), text).map_err(|e| format!("{}, {e}", Self::path(work).display()))
+        let path = Self::path(work);
+        let part = path.with_extension("part");
+        let save = || -> std::io::Result<()> {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&part)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            std::fs::rename(&part, &path)
+        };
+        save().map_err(|e| format!("{}, {e}", path.display()))
     }
 
     pub fn load(work: &Path) -> Result<Prepared, String> {
@@ -290,7 +299,7 @@ fn stripped(from: &Path, to: &Path) -> Result<(), String> {
 
 /// the game itself, decrypted into work when it is a .cia or still
 /// encrypted, and unpacked first when it is a Z3DS one.
-fn unpacked(rom: &Path, work: &Path, keys: Option<&Keys>, say: &dyn Fn(String)) -> Result<PathBuf, String> {
+pub(crate) fn unpacked(rom: &Path, work: &Path, keys: Option<&Keys>, say: &dyn Fn(String)) -> Result<PathBuf, String> {
     let extension = rom.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
     let mut game = rom.to_path_buf();
     if extension == "zcci" || extension == "zcia" {
@@ -365,7 +374,6 @@ fn title_id(game: &Path) -> Result<String, String> {
     if &header[0x100..0x104] != b"NCSD" {
         return Err(format!("{} is not a .3ds/.cci image", game.display()));
     }
-    let id = u64::from_le_bytes(header[0x108..0x110].try_into().unwrap());
     let first = u32::from_le_bytes(header[0x120..0x124].try_into().unwrap()) as u64 * 0x200;
     let mut ncch = [0u8; 0x200];
     file.seek(SeekFrom::Start(first)).and_then(|_| file.read_exact(&mut ncch)).map_err(|_| "the image's first partition is cut short")?;
@@ -375,12 +383,14 @@ fn title_id(game: &Path) -> Result<String, String> {
     if ncch[0x18F] & 4 == 0 {
         return Err("the image is still encrypted after decrypting it".into());
     }
+    // The outer media ID can be byte-swapped by a cartridge conversion tool.
+    let id = u64::from_le_bytes(ncch[0x118..0x120].try_into().unwrap());
     Ok(format!("{id:016X}"))
 }
 
 /// the image without the card's padding: up to the end of its last
 /// partition, as the card's table gives them.
-fn trimmed_size(game: &Path) -> std::io::Result<u64> {
+pub(crate) fn trimmed_size(game: &Path) -> std::io::Result<u64> {
     use std::io::Read;
     let size = std::fs::metadata(game)?.len();
     let mut header = [0u8; 0x200];

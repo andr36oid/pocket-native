@@ -1,0 +1,244 @@
+package io.github.pocketnative;
+
+import android.content.Context;
+import android.content.Intent;
+import android.util.AtomicFile;
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** Orders builds and persists all state transitions before publishing them. */
+final class BuildQueue {
+    private BuildQueue() {}
+
+    private static AtomicFile state(Context context) {
+        return new AtomicFile(new File(context.getFilesDir(), "console-queue.json"));
+    }
+
+    static synchronized List<BuildJob> read(Context context) throws IOException {
+        AtomicFile file = state(context);
+        try {
+            JSONArray array = new JSONArray(new String(file.readFully(), StandardCharsets.UTF_8));
+            List<BuildJob> jobs = new ArrayList<>();
+            for (int i = 0; i < array.length(); i++) jobs.add(BuildJob.decode(array.getJSONObject(i)));
+            return jobs;
+        } catch (FileNotFoundException missing) {
+            if (file.getBaseFile().exists()) throw missing;
+            return migrate(context);
+        } catch (JSONException bad) {
+            throw new IOException("The build queue could not be read", bad);
+        }
+    }
+
+    private static List<BuildJob> migrate(Context context) throws IOException {
+        AtomicFile old = new AtomicFile(new File(context.getFilesDir(), "console-build.json"));
+        List<BuildJob> jobs = new ArrayList<>();
+        byte[] record;
+        try {
+            record = old.readFully();
+        } catch (FileNotFoundException missing) {
+            if (!old.getBaseFile().exists()) return jobs;
+            throw missing;
+        }
+        try {
+            BuildJob job = BuildJob.decode(new JSONObject(new String(record, StandardCharsets.UTF_8)));
+            job.sourceTitle = job.titleId;
+            if (job.sourceTitle.isEmpty()) {
+                try {
+                    job.sourceTitle = BuildInput.title(context, job.rom().isFile()
+                            ? android.net.Uri.fromFile(job.rom()) : job.source, job.extension);
+                } catch (IOException | SecurityException unavailable) {
+                    // The job can still recover its title after its source storage is back.
+                }
+            }
+            switch (job.status) {
+                case "Complete": job.status = "complete"; job.work = null; break;
+                case "Paused": job.status = "paused"; break;
+                case "Stopped": job.status = "failed"; break;
+                default: job.status = "queued";
+            }
+            job.updatedAt = System.currentTimeMillis();
+            jobs.add(job);
+            write(context, jobs);
+            old.delete();
+            return jobs;
+        } catch (JSONException bad) {
+            throw new IOException("The previous build checkpoint could not be read", bad);
+        }
+    }
+
+    private static void write(Context context, List<BuildJob> jobs) throws IOException {
+        AtomicFile file = state(context);
+        FileOutputStream stream = file.startWrite();
+        try {
+            JSONArray array = new JSONArray();
+            for (BuildJob job : jobs) array.put(job.encode());
+            stream.write(array.toString().getBytes(StandardCharsets.UTF_8));
+            file.finishWrite(stream);
+        } catch (IOException | JSONException failure) {
+            file.failWrite(stream);
+            throw new IOException("Could not save the build queue", failure);
+        }
+    }
+
+    private static void publish(Context context, List<BuildJob> jobs) throws IOException {
+        write(context, jobs);
+        context.getContentResolver().notifyChange(GamesProvider.BUILDS, null);
+    }
+
+    static synchronized void enqueue(Context context, BuildJob job) throws IOException {
+        List<BuildJob> jobs = read(context);
+        for (BuildJob other : jobs) {
+            if (!other.sourceTitle.equals(job.sourceTitle)) continue;
+            if (!BuildQueuePolicy.terminal(other.status)) throw new IOException("This game already has a build in the queue");
+            if (other.work != null) throw new IOException("Resume or cancel this game's existing build first");
+        }
+        context.getContentResolver().takePersistableUriPermission(job.source, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            jobs.removeIf(other -> other.sourceTitle.equals(job.sourceTitle));
+            job.updatedAt = System.currentTimeMillis();
+            jobs.add(job);
+            publish(context, jobs);
+        } catch (IOException error) {
+            BuildInput.release(context, job.source);
+            throw error;
+        }
+    }
+
+    private static BuildJob find(List<BuildJob> jobs, String id) throws IOException {
+        for (BuildJob job : jobs) if (job.jobId.equals(id)) return job;
+        throw new IOException("This build is no longer in the queue");
+    }
+
+    static synchronized BuildJob next(Context context, boolean charging, int percent) throws IOException {
+        List<BuildJob> jobs = read(context);
+        List<String> states = new ArrayList<>();
+        boolean changed = false;
+        for (BuildJob job : jobs) {
+            if ("pause".equals(job.request) || "battery".equals(job.request)) {
+                job.status = "pause".equals(job.request) ? "paused" : "waiting_for_charge";
+                job.message = pauseMessage(job.status);
+                job.request = "";
+                job.updatedAt = System.currentTimeMillis();
+                changed = true;
+            }
+            states.add(job.state());
+        }
+        int index = BuildQueuePolicy.next(states, charging, percent);
+        if (index < 0 && BuildQueuePolicy.lowBattery(charging, percent)) {
+            for (BuildJob job : jobs) {
+                if (BuildQueuePolicy.terminal(job.status)) continue;
+                if ("queued".equals(job.status) || "building".equals(job.status)) {
+                    job.status = "waiting_for_charge";
+                    job.message = pauseMessage(job.status);
+                    job.updatedAt = System.currentTimeMillis();
+                    changed = true;
+                }
+                break;
+            }
+        }
+        if (changed) publish(context, jobs);
+        return index < 0 ? null : jobs.get(index);
+    }
+
+    static String pauseMessage(String state) {
+        return "waiting_for_charge".equals(state) ? "Battery below 20 percent - plug in to continue."
+                : "Completed files are saved.";
+    }
+
+    static synchronized boolean waitingForCharge(Context context) throws IOException {
+        for (BuildJob job : read(context)) {
+            if (!BuildQueuePolicy.terminal(job.status)) return "waiting_for_charge".equals(job.status);
+        }
+        return false;
+    }
+
+    static synchronized void control(Context context, String method, String id) throws IOException {
+        List<BuildJob> jobs = read(context);
+        BuildJob job = find(jobs, id);
+        switch (method) {
+            case "pause":
+                if (BuildQueuePolicy.terminal(job.status) || "cancel".equals(job.request)) {
+                    throw new IOException("This build cannot be paused");
+                }
+                if (ConsoleBuilder.active(job.jobId)) job.request = "pause";
+                else {
+                    job.status = "paused";
+                    job.message = pauseMessage(job.status);
+                    job.request = "";
+                }
+                break;
+            case "resume":
+                if (!"paused".equals(job.status) && !"failed".equals(job.status)) {
+                    throw new IOException("This build cannot be resumed");
+                }
+                job.status = "queued";
+                job.message = "";
+                job.request = "";
+                break;
+            case "cancel":
+                if ("complete".equals(job.status)) throw new IOException("This build is already complete");
+                job.request = "cancel";
+                if (!ConsoleBuilder.active(job.jobId) || BuildQueuePolicy.terminal(job.status)) {
+                    job.status = "cancelled";
+                    job.request = "";
+                    job.message = "Build cancelled.";
+                    ConsoleBuilder.cleanJob(context, job);
+                }
+                break;
+            case "dismiss":
+                if (!BuildQueuePolicy.terminal(job.status) || job.work != null) {
+                    throw new IOException("Cancel this build and remove its saved work before dismissing it");
+                }
+                jobs.remove(job);
+                break;
+            default:
+                throw new IllegalArgumentException("Unknown build control");
+        }
+        job.updatedAt = System.currentTimeMillis();
+        publish(context, jobs);
+        if ("cancelled".equals(job.status)) BuildInput.release(context, job.source);
+    }
+
+    static synchronized void requestBatteryPause(Context context, String id) throws IOException {
+        List<BuildJob> jobs = read(context);
+        BuildJob job = find(jobs, id);
+        if (!BuildQueuePolicy.terminal(job.status) && job.request.isEmpty()) {
+            job.request = "battery";
+            job.updatedAt = System.currentTimeMillis();
+            publish(context, jobs);
+        }
+    }
+
+    static synchronized String request(Context context, String id) throws IOException {
+        return find(read(context), id).request;
+    }
+
+    static synchronized void checkpoint(Context context, BuildJob job, boolean finishing) throws IOException {
+        List<BuildJob> jobs = read(context);
+        BuildJob old = find(jobs, job.jobId);
+        job.request = finishing ? "" : old.request;
+        job.updatedAt = System.currentTimeMillis();
+        jobs.set(jobs.indexOf(old), job);
+        publish(context, jobs);
+    }
+
+    static synchronized void cleanFinished(Context context) throws IOException {
+        List<BuildJob> jobs = read(context);
+        boolean changed = false;
+        for (BuildJob job : jobs) {
+            if (job.work != null && ("complete".equals(job.status) || "cancelled".equals(job.status))) {
+                ConsoleBuilder.cleanJob(context, job);
+                changed |= job.work == null;
+            }
+        }
+        if (changed) write(context, jobs);
+    }
+}

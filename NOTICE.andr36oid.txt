@@ -1,0 +1,6 @@
+Pocket Native for andr36oid is based on Pocket Native 0.6.6 by whovian,
+Zakuro and 3dsrecomp by fearkov, and their contributors. See LICENSE and CREDITS.md.
+
+Copyright (c) 2026 andr36oid contributors for the andr36oid modifications.
+The changes and andr36oid app icon are provided under the MIT license in LICENSE.
+The upstream Pocket Native logos and icons are excluded.
