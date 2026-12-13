@@ -71,6 +71,7 @@ fn shared_font(system: &mut System) -> Option<(u32, u32)> {
         .iter()
         .map(std::path::PathBuf::from)
         .chain(SHARED_FONT_PATHS.iter().filter_map(|path| Some(data_dir.as_ref()?.join(path))))
+        .chain(system.config.shared_font.clone())
         .find_map(|path| std::fs::read(path).ok());
 
     let data = match dump {
@@ -552,4 +553,25 @@ fn capture_block(system: &mut System, size: u32) -> Option<ObjectId> {
     system.kernel.objects.add_ref(object);
     system.services.apt.capture_block = Some((object, size));
     Some(object)
+}
+
+#[cfg(test)]
+mod shared_font_tests {
+    use super::*;
+
+    /// andr36oid 2026-12-13: a homebrew game built on the console drew its text with the generated ASCII stand-in,
+    /// the console's builds have no sysdata/shared_font.bin; the image's open-source font is named in the config.
+    #[test]
+    fn a_font_named_in_the_config_is_used() {
+        let mut font = crate::services::shared_font::build(0);
+        font[0x10..0x14].copy_from_slice(b"MARK");
+        let path = std::env::temp_dir().join(format!("shared-font-{}.bin", std::process::id()));
+        std::fs::write(&path, &font).unwrap();
+        let mut system = System::new(crate::Config { shared_font: Some(path.clone()), ..Default::default() });
+        let (address, _) = shared_font(&mut system).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let mut mark = [0u8; 4];
+        system.memory.read_bytes(address + 0x10, &mut mark);
+        assert_eq!(&mark, b"MARK");
+    }
 }

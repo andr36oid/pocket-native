@@ -51,6 +51,9 @@ pub struct Config {
     /// where saves and dumped system files live, the working directory
     /// when there is none.
     pub data_dir: Option<std::path::PathBuf>,
+    /// andr36oid 2026-12-13: a shared font file for every game (the open-source one the image ships), used when the
+    /// game's own sysdata has none; games built on the console have none.
+    pub shared_font: Option<std::path::PathBuf>,
     /// draw on the host's GPU through OpenGL ES, when there is one that can.
     pub hardware_renderer: bool,
     /// with hardware_renderer, the host's GPU only showing the screens, the
@@ -77,6 +80,7 @@ impl Default for Config {
             linked: None,
             find_recompiled: false,
             data_dir: None,
+            shared_font: None,
             hardware_renderer: false,
             software_draws: false,
             resolution: 1.0,

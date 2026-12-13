@@ -160,6 +160,14 @@ fn set_up(own: &Path, folder: &Path, data: &Path, code: &Path) {
     std::env::set_var("ZAKURO_VERTEX_LIST", folder.join("vertex").join("vertex.txt"));
     std::env::set_var("POCKET_NATIVE_TITLES", own.join("titles"));
     std::env::set_var("POCKET_NATIVE_CONFIG", own.join("config"));
+    // andr36oid 2026-12-13: games built on the console have no sysdata/shared_font.bin; the app's own copy, else the
+    // one the image ships
+    let font = [own.join("shared_font.bin"), PathBuf::from("/system/etc/pocket-native/shared_font.bin")]
+        .into_iter()
+        .find(|path| path.is_file());
+    if let Some(font) = font {
+        std::env::set_var("ZAKURO_SHARED_FONT", font);
+    }
     let drops = data.join("drops.txt");
     if let Ok(rules) = std::fs::read_to_string(drops) {
         std::env::set_var("ZAKURO_DROP_DRAWS", rules.trim());

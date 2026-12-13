@@ -186,6 +186,8 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
         hardware_renderer: true,
         software_draws: !advanced.gpu_drawing,
         data_dir: Some(data.clone()),
+        // andr36oid: the image's open-source system font, for games without their own sysdata copy
+        shared_font: std::env::var_os("ZAKURO_SHARED_FONT").map(Into::into),
         language: game.language,
         region: game.region,
         user_name: settings.name.clone(),
