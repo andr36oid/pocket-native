@@ -50,6 +50,8 @@ public final class SaveImportTest {
         check("JKSM names match without case and marks", 2,
                 SaveImport.backups(roots, "0004000000099900", "POKÉMON  x").size());
 
+        check("a launcher name with region tags matches too", 2,
+                SaveImport.backups(roots, "0004000000099900", "Pokemon X (Europe) (En,Fr,De) [!]").size());
         File save = new File(tmp, "games/0004000000055D00/data/user/savedata/0004000000055D00");
         write(save, "main", "current", 4_000_000L);
         SaveImport.importInto(found.get(1).dir, save);

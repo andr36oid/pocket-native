@@ -46,7 +46,9 @@ final class SaveImport {
     }
 
     static String plain(String name) {
-        String n = Normalizer.normalize(name == null ? "" : name, Normalizer.Form.NFD)
+        // "Pokemon X (Europe) (En,Fr) [!]" is "Pokemon X" in a JKSM folder
+        String bare = (name == null ? "" : name).replaceAll("\\([^)]*\\)|\\[[^\\]]*\\]", " ");
+        String n = Normalizer.normalize(bare, Normalizer.Form.NFD)
                 .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
         return n.replaceAll("[^a-z0-9]+", " ").trim();
     }
