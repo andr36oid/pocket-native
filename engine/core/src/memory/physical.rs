@@ -196,6 +196,36 @@ impl PhysicalMemory {
         self.region_size(region) - self.region_used(region)
     }
 
+    /// allocates size bytes of physically contiguous FCRAM from the top of the region down, the way the
+    /// console's kernel gives code, stacks and heap (andr36oid 2026-12-13; linear memory comes from the
+    /// bottom, so the addresses a game's linear memory gets are the console's).
+    pub fn allocate_top(&mut self, region: MemoryRegion, size: u32) -> Option<PhysicalBlock> {
+        let needed = (align_up(size, PAGE_SIZE) / PAGE_SIZE) as usize;
+        if needed == 0 {
+            return self.allocate(region, size);
+        }
+        let (start, count) = self.region_pages(region);
+        let (start, count) = (start as usize, count as usize);
+        let mut run = 0usize;
+        for i in (start..start + count).rev() {
+            if self.allocated[i] {
+                run = 0;
+                continue;
+            }
+            run += 1;
+            if run == needed {
+                for page in &mut self.allocated[i..i + needed] {
+                    *page = true;
+                }
+                return Some(PhysicalBlock {
+                    addr: FCRAM_PADDR + (i as u32 * PAGE_SIZE),
+                    size: needed as u32 * PAGE_SIZE,
+                });
+            }
+        }
+        None
+    }
+
     /// allocates size bytes of physically contiguous FCRAM.
     pub fn allocate(&mut self, region: MemoryRegion, size: u32) -> Option<PhysicalBlock> {
         let needed = (align_up(size, PAGE_SIZE) / PAGE_SIZE) as usize;
@@ -341,6 +371,31 @@ mod tests {
         // the freed hole is reused.
         let c = phys.allocate(MemoryRegion::Application, 0x2000).unwrap();
         assert_eq!(c.addr, FCRAM_PADDR);
+    }
+
+    // andr36oid 2026-12-13: the console's kernel (and Azahar) give code, stack and heap from the top of the
+    // region and linear memory from the bottom; cheat codes name linear addresses as on the console
+    #[test]
+    fn heap_comes_from_the_top_linear_from_the_bottom() {
+        let mut phys = PhysicalMemory::new(false, 64 * 1024 * 1024);
+        let top = FCRAM_PADDR + (64 << 20);
+        let code = phys.allocate_top(MemoryRegion::Application, 0x3000).unwrap();
+        assert_eq!(code.addr, top - 0x3000);
+        let heap = phys.allocate_top(MemoryRegion::Application, 0x2000).unwrap();
+        assert_eq!(heap.addr, top - 0x5000);
+        let linear = phys.allocate(MemoryRegion::Application, 0x1000).unwrap();
+        assert_eq!(linear.addr, FCRAM_PADDR);
+        // a hole at the top is used again, the highest one that fits
+        phys.free(code);
+        let again = phys.allocate_top(MemoryRegion::Application, 0x1000).unwrap();
+        assert_eq!(again.addr, top - 0x1000);
+    }
+
+    #[test]
+    fn the_top_refuses_to_overcommit_too() {
+        let mut phys = PhysicalMemory::new(false, 0x4000);
+        assert!(phys.allocate_top(MemoryRegion::Application, 0x4000).is_some());
+        assert!(phys.allocate_top(MemoryRegion::Application, 0x1000).is_none());
     }
 
     #[test]

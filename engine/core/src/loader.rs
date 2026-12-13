@@ -243,7 +243,7 @@ fn map_code(system: &mut System, title: &Title) -> Result<(), LoadError> {
         let block = system
             .memory
             .phys
-            .allocate(system.kernel.memory_region, mapped_size)
+            .allocate_top(system.kernel.memory_region, mapped_size)
             .expect("FCRAM for a code segment");
         system.memory.map(
             info.address,
@@ -284,7 +284,7 @@ fn map_code(system: &mut System, title: &Title) -> Result<(), LoadError> {
         let block = system
             .memory
             .phys
-            .allocate(system.kernel.memory_region, bss_size)
+            .allocate_top(system.kernel.memory_region, bss_size)
             .expect("FCRAM for BSS");
         system.memory.map(
             bss_start,
@@ -306,7 +306,7 @@ fn map_stack(system: &mut System, stack_size: u32) {
     let block = system
         .memory
         .phys
-        .allocate(system.kernel.memory_region, size)
+        .allocate_top(system.kernel.memory_region, size)
         .expect("FCRAM for the main stack");
     system.memory.map(
         base,

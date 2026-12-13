@@ -187,7 +187,8 @@ fn control_memory(system: &mut System) {
                 addr0
             };
             let region = system.kernel.memory_region;
-            let Some(block) = system.memory.phys.allocate(region, size) else {
+            // heap from the top of the region, as the console gives it, leaving the bottom to linear memory
+            let Some(block) = system.memory.phys.allocate_top(region, size) else {
                 log::error!("out of heap memory allocating 0x{size:X}");
                 system.cpu.regs[0] = errors::OUT_OF_MEMORY.0;
                 return;
@@ -1218,6 +1219,21 @@ pub const THREAD_EXIT_ADDRESS: VAddr = THREAD_EXIT_MAGIC;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a game's first linear block starts the linear heap, as on the console, though heap came first:
+    /// heap from the top of the region, linear from the bottom (andr36oid 2026-12-13, cheat addresses)
+    #[test]
+    fn linear_memory_starts_at_the_bottom_after_heap() {
+        let mut system = System::new(crate::Config::default());
+        system.kernel.heap_top = 0x0800_0000;
+        system.cpu.regs[..5].copy_from_slice(&[MEMOP_ALLOC, 0, 0, 0x10_0000, 3]);
+        control_memory(&mut system);
+        assert_eq!(system.cpu.regs[0], 0);
+        system.cpu.regs[..5].copy_from_slice(&[MEMOP_ALLOC | MEMOP_LINEAR_FLAG, 0, 0, 0x2000, 3]);
+        control_memory(&mut system);
+        assert_eq!(system.cpu.regs[0], 0);
+        assert_eq!(system.cpu.regs[1], system.kernel.linear_base);
+    }
 
     /// two reads of the clock in a row are as far apart as on the console,
     /// so a title spinning on it until a frame is over spins no longer.
