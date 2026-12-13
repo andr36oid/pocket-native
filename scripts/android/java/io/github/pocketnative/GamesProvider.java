@@ -3,6 +3,7 @@ package io.github.pocketnative;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
@@ -17,6 +18,8 @@ public final class GamesProvider extends ContentProvider {
     static final Uri GAMES = Uri.parse("content://org.andr36oid.pocketnative.games/games");
     static final Uri BUILDS = Uri.parse("content://org.andr36oid.pocketnative.games/builds");
     private static final String COLUMN = "title_id";
+    private static final String YASABURO = "org.andr36oid.yasaburo";
+    private static final String REMOTE_CONTROL = "org.andr36oid.remotecontrol";
     private static final String[] BUILD_COLUMNS = {"job_id", COLUMN, "name", "state", "stage",
             "percent", "done", "total", "remaining_seconds", "elapsed_seconds", "message", "updated_at_ms"};
 
@@ -29,7 +32,7 @@ public final class GamesProvider extends ContentProvider {
             throw new IllegalArgumentException("Only a column projection is supported");
         }
         if (BUILDS.equals(uri)) {
-            requireYasaburo();
+            requireCaller(true);
             long caller = Binder.clearCallingIdentity();
             try {
                 return builds(projection);
@@ -71,7 +74,8 @@ public final class GamesProvider extends ContentProvider {
     }
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
-        requireYasaburo();
+        requireCaller("pause".equals(method) || "resume".equals(method) ||
+                "cancel".equals(method) || "refresh".equals(method));
         long caller = Binder.clearCallingIdentity();
         Context context = getContext();
         Bundle result = new Bundle();
@@ -110,10 +114,13 @@ public final class GamesProvider extends ContentProvider {
         return result;
     }
 
-    private void requireYasaburo() {
-        if (!"org.andr36oid.yasaburo".equals(getCallingPackage())) {
-            throw new SecurityException("This interface is for Yasaburo");
-        }
+    private void requireCaller(boolean allowRemote) {
+        String caller = getCallingPackage();
+        if (YASABURO.equals(caller)) return;
+        if (allowRemote && REMOTE_CONTROL.equals(caller) &&
+                getContext().getPackageManager().checkSignatures("android", caller) ==
+                        PackageManager.SIGNATURE_MATCH) return;
+        throw new SecurityException("This interface is for Yasaburo");
     }
 
     private static String title(String id) {

@@ -17,6 +17,9 @@
     <uses-feature android:glEsVersion="0x00030001" android:required="true" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <queries>
+        <package android:name="org.andr36oid.remotecontrol" />
+    </queries>
     <application
         android:label="@LABEL@"
         android:icon="@drawable/pocket_native_icon"
