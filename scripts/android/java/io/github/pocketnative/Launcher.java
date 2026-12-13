@@ -376,6 +376,14 @@ public class Launcher extends Activity {
      * once that one is ended, after asking.
      */
     private void play(File folder) {
+        play(folder, false);
+    }
+
+    private void play(File folder, boolean restarting) {
+        if (!restarting && gameStartDelay() > 0) {
+            finish();
+            return;
+        }
         if (ConsoleBuilder.running()) {
             Toast.makeText(this, "Pause the build in Yasaburo before playing", Toast.LENGTH_LONG).show();
             finish();
@@ -460,7 +468,8 @@ public class Launcher extends Activity {
             intent.putExtra("launcher_default_frame_cap", Integer.toString(TitleSettings.defaultCap(title)));
             intent.putExtra("launcher_screen_layout", TitleSettings.layout(this, title));
         }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | (fresh ? Intent.FLAG_ACTIVITY_CLEAR_TASK : 0));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK |
+                (fresh ? Intent.FLAG_ACTIVITY_CLEAR_TASK : Intent.FLAG_ACTIVITY_SINGLE_TOP));
         ActivityOptions options = ActivityOptions.makeBasic();
         options.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
         if (fresh) noteGameStart();
@@ -482,7 +491,7 @@ public class Launcher extends Activity {
                 }
             }
             runOnUiThread(() -> {
-                if (gameProcess(this) == 0) play(folder);
+                if (gameProcess(this) == 0) play(folder, true);
                 else finish();
             });
         }).start();

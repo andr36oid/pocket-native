@@ -131,10 +131,24 @@ impl<R: Read + Seek> ReadAt for R {
     }
 }
 
+struct PausableFile<'a> {
+    file: File,
+    paused: &'a dyn Fn() -> bool,
+}
+
+impl ReadAt for PausableFile<'_> {
+    fn read_at(&mut self, at: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if (self.paused)() {
+            return Err(std::io::Error::other("Build paused"));
+        }
+        self.file.read_at(at, buf)
+    }
+}
+
 /// a content encrypted with the title key, read as if it weren't: a block in
 /// CBC needs only the one before it.
 struct Opened<'a> {
-    file: &'a mut File,
+    file: &'a mut dyn ReadAt,
     base: u64,
     key: Aes128,
     index: u16,
@@ -253,11 +267,18 @@ pub fn ncch(src: &mut dyn ReadAt, from: u64, dst: &mut (impl Write + Seek), to: 
 /// input decrypted into output, a card image keeping its layout and a .cia
 /// made into one.
 pub fn decrypt(input: &Path, output: &Path, keys: Option<&Keys>) -> Result<(), String> {
+    decrypt_pausable(input, output, keys, &|| false)
+}
+
+pub(crate) fn decrypt_pausable(
+    input: &Path, output: &Path, keys: Option<&Keys>, paused: &dyn Fn() -> bool,
+) -> Result<(), String> {
     let io = |e: std::io::Error| format!("decrypting, {e}");
     if std::fs::canonicalize(input).ok() == std::fs::canonicalize(output).ok() && output.exists() {
         return Err("refusing to write over the game being decrypted".into());
     }
-    let mut src = File::open(input).map_err(|e| format!("{}, {e}", input.display()))?;
+    let file = File::open(input).map_err(|e| format!("{}, {e}", input.display()))?;
+    let mut src = PausableFile { file, paused };
     let mut dst = File::create(output).map_err(|e| format!("{}, {e}", output.display()))?;
     let mut header = [0u8; 0x200];
     src.read_at(0, &mut header).map_err(io)?;

@@ -300,6 +300,12 @@ fn stripped(from: &Path, to: &Path) -> Result<(), String> {
 /// the game itself, decrypted into work when it is a .cia or still
 /// encrypted, and unpacked first when it is a Z3DS one.
 pub(crate) fn unpacked(rom: &Path, work: &Path, keys: Option<&Keys>, say: &dyn Fn(String)) -> Result<PathBuf, String> {
+    unpacked_pausable(rom, work, keys, say, &|| false)
+}
+
+pub(crate) fn unpacked_pausable(
+    rom: &Path, work: &Path, keys: Option<&Keys>, say: &dyn Fn(String), paused: &dyn Fn() -> bool,
+) -> Result<PathBuf, String> {
     let extension = rom.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
     let mut game = rom.to_path_buf();
     if extension == "zcci" || extension == "zcia" {
@@ -338,13 +344,13 @@ pub(crate) fn unpacked(rom: &Path, work: &Path, keys: Option<&Keys>, say: &dyn F
     if game.extension().is_some_and(|e| e.eq_ignore_ascii_case("cia")) {
         say("== decrypting the .cia".to_owned());
         let out = work.join("game.3ds");
-        decrypt::decrypt(&game, &out, keys)?;
+        decrypt::decrypt_pausable(&game, &out, keys, paused)?;
         return Ok(out);
     }
     if encrypted(&game)? {
         say("== decrypting the game".to_owned());
         let out = work.join("game.decrypted.3ds");
-        decrypt::decrypt(&game, &out, keys)?;
+        decrypt::decrypt_pausable(&game, &out, keys, paused)?;
         return Ok(out);
     }
     Ok(game)

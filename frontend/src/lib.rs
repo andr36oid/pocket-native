@@ -151,12 +151,28 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
     if settings.name == "Zakuro" {
         settings.name = "Player".into();
     }
-    // the layout this game was left in, over the one used last
-    (settings.layout, settings.swapped) = (game.layout.unwrap_or(settings.layout), game.swapped.unwrap_or(settings.swapped));
+    // Android keeps layout per title. Existing desktop settings still act as defaults there.
+    let shared_layout = (settings.layout, settings.swapped);
+    let (default_layout, default_swapped) = if cfg!(target_os = "android") {
+        let defaults = Settings::default();
+        (defaults.layout, defaults.swapped)
+    } else {
+        shared_layout
+    };
+    (settings.layout, settings.swapped) = (game.layout.unwrap_or(default_layout), game.swapped.unwrap_or(default_swapped));
     settings.frame_cap = presentation_cap(frame_cap, game.frame_cap, default_cap, settings.frame_cap);
     if let Some((layout, swapped)) = layout.and_then(launcher_layout) {
         (settings.layout, settings.swapped) = (layout, swapped);
     }
+    let save_shared_settings = |settings: &Settings| {
+        if cfg!(target_os = "android") {
+            let mut shared = settings.clone();
+            (shared.layout, shared.swapped) = shared_layout;
+            settings::save(&settings_path, &shared);
+        } else {
+            settings::save(&settings_path, settings);
+        }
+    };
     // the menu's rotation over ZAKURO_PANEL_ROTATE, before the panel starts
     let rotate = match settings.rotation {
         Rotation::Auto => None,
@@ -406,7 +422,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
                         if button == 1 {
                             system.config.user_name = text.clone();
                             settings.name = text;
-                            settings::save(&settings_path, &settings);
+                            save_shared_settings(&settings);
                         }
                         (naming, menu_drawn) = (false, false);
                     } else {
@@ -454,7 +470,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
                     menu_drawn = false;
                 }
                 Action::Resume => {
-                    settings::save(&settings_path, &settings);
+                    save_shared_settings(&settings);
                     (game.layout, game.swapped) = (Some(settings.layout), Some(settings.swapped));
                     settings::save(&game_path, &game);
                     (overlay, status, next) = (None, None, Instant::now());
@@ -464,7 +480,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
                     break;
                 }
                 Action::EditControls => {
-                    settings::save(&settings_path, &settings);
+                    save_shared_settings(&settings);
                     (overlay, status) = (None, None);
                     controls.start_editing();
                     continue;
@@ -760,7 +776,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
         system.stop_gpu();
         std::process::exit(code);
     }
-    settings::save(&settings_path, &settings);
+    save_shared_settings(&settings);
     (game.layout, game.swapped) = (Some(settings.layout), Some(settings.swapped));
     settings::save(&game_path, &game);
     system.stop_gpu();

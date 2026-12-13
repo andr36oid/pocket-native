@@ -31,7 +31,9 @@ pub fn prepare(
     let keys = key_path.map(decrypt::load_keys).transpose()?;
     let rom = rom.canonicalize().map_err(error)?;
     let say = |line: String| events(Event::Note(line));
-    let game = kit::unpacked(&rom, &work, keys.as_ref(), &say)?;
+    let pause = work.join("pause");
+    let paused = || pause.exists();
+    let game = kit::unpacked_pausable(&rom, &work, keys.as_ref(), &say, &paused)?;
     let title = Title::load(&game).map_err(error)?;
     let program_id = title.program_id();
     let id = format!("{program_id:016X}");
@@ -39,13 +41,25 @@ pub fn prepare(
     let overrides = overrides.as_deref().filter(|path| path.is_dir());
     let dir = work.join("recomp");
     let generated = build::generate_bounded(&game, |_| dir.clone(), overrides, Some(C_INSTRUCTIONS),
-        &|| work.join("pause").exists(), events)?;
+        true, &paused, events)?;
     if let Some(parts) = generated.title.mii_parts() {
-        fs::write(dir.join("CFL_Res.dat"), parts).map_err(error)?;
+        let mii = dir.join("CFL_Res.dat");
+        fs::write(&mii, parts).map_err(error)?;
+        sync_path(&mii)?;
     }
+    if game != rom {
+        sync_path(&game)?;
+    }
+    let hand = dir.join("hand");
+    if hand.is_dir() {
+        sync_path(&hand)?;
+    }
+    sync_path(&dir)?;
+    sync_path(&work)?;
     stop_if_paused(&work)?;
     let library = dir.join(abi::library_name(program_id));
     Prepared { game, id, dir, sources: generated.sources, library }.save(&work)?;
+    sync_path(&work)?;
     let mut usage = empty_usage();
     // SAFETY: usage points to writable memory for exactly one rusage.
     if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 {
@@ -268,10 +282,14 @@ fn metric(stage: &str, rss: libc::c_long, start: Instant) {
 }
 
 fn publish(part: &Path, output: &Path) -> Result<(), String> {
-    File::open(part).and_then(|file| file.sync_all()).map_err(error)?;
+    sync_path(part)?;
     fs::rename(part, output).map_err(error)
 }
 
+fn sync_path(path: &Path) -> Result<(), String> {
+    File::open(path).and_then(|file| file.sync_all())
+        .map_err(|error| format!("{}, {error}", path.display()))
+}
 fn copy_part(input: &Path, output: &Path, size: u64, work: &Path) -> Result<(), String> {
     use std::io::Write;
     let mut input = File::open(input).map_err(error)?.take(size);

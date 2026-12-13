@@ -9,6 +9,10 @@ final class BuildQueuePolicy {
         return !charging && percent >= 0 && percent < 20;
     }
 
+    static boolean overnightReady(boolean charging, boolean interactive) {
+        return charging && !interactive;
+    }
+
     static boolean terminal(String state) {
         return "complete".equals(state) || "failed".equals(state) || "cancelled".equals(state);
     }
@@ -18,7 +22,8 @@ final class BuildQueuePolicy {
             String state = states.get(i);
             if (terminal(state)) continue;
             if ("cancelling".equals(state)) return i;
-            if ("paused".equals(state) || "pausing".equals(state) || "waiting_for_storage".equals(state)) return -1;
+            if ("paused".equals(state) || "pausing".equals(state) ||
+                    "waiting_for_storage".equals(state) || "waiting_for_overnight".equals(state)) return -1;
             if ("waiting_for_charge".equals(state) && !charging) return -1;
             return lowBattery(charging, batteryPercent) ? -1 : i;
         }

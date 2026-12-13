@@ -23,6 +23,7 @@ final class BuildJob {
     String sourceTitle;
     volatile File work;
     boolean decrypt = true;
+    boolean overnight;
     int step;
     String status = "queued";
     String message = "";
@@ -97,7 +98,7 @@ final class BuildJob {
                 .put("extension", extension).put("size", size).put("estimate", estimateMinutes)
                 .put("job_id", jobId).put("source_title", sourceTitle).put("request", request)
                 .put("work", work == null ? "" : work.getPath()).put("updated_at", updatedAt)
-                .put("decrypt", decrypt)
+                .put("decrypt", decrypt).put("overnight", overnight)
                 .put("step", step).put("status", status).put("message", message).put("titleId", titleId)
                 .put("elapsed", elapsedMs).put("compileMs", compileMs).put("doneWeight", doneWeight)
                 .put("totalWeight", totalWeight).put("done", done).put("total", total)
@@ -119,6 +120,7 @@ final class BuildJob {
         job.request = data.optString("request");
         job.updatedAt = data.optLong("updated_at");
         job.decrypt = data.optBoolean("decrypt", true);
+        job.overnight = data.optBoolean("overnight");
         job.elapsedMs = data.optLong("elapsed");
         job.compileMs = data.optLong("compileMs");
         job.doneWeight = data.optLong("doneWeight");
@@ -160,7 +162,7 @@ final class BuildJob {
 
     String state() {
         switch (request) {
-            case "pause": case "battery": return "pausing";
+            case "pause": case "battery": case "overnight": return "pausing";
             case "cancel": return "cancelling";
             default: return status;
         }

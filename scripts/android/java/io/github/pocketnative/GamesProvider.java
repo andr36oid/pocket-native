@@ -134,6 +134,7 @@ public final class GamesProvider extends ContentProvider {
         if (!ConsoleBuilder.available()) throw new IOException("This image does not include the offline compiler");
         if (GameLibrary.find(context, title) != null) throw new IOException("This game is already in your library");
         BuildJob job = BuildInput.read(context, extras == null ? null : extras.getString("source_uri"), title);
+        job.overnight = extras != null && extras.getBoolean("overnight");
         job.availableVolume(context);
         BuildQueue.enqueue(context, job);
         result.putString("job_id", job.jobId);
@@ -160,6 +161,7 @@ public final class GamesProvider extends ContentProvider {
                     "\n\n" + BuildInput.KEYS_NOTICE;
         }
         result.putBoolean("build_allowed", memory && tools);
+        result.putBoolean("overnight_supported", true);
         result.putString("notice", label + "\n\n" + notice);
         result.putInt("estimate_minutes", estimate);
         result.putBoolean("charging", battery.charging);

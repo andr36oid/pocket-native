@@ -3,6 +3,7 @@ package io.github.pocketnative;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.PowerManager;
 import android.util.AtomicFile;
 import java.io.File;
 import java.io.FileNotFoundException;
@@ -135,10 +136,13 @@ final class BuildQueue {
     static synchronized BuildJob next(Context context, boolean charging, int percent) throws IOException {
         List<BuildJob> jobs = read(context);
         List<String> states = new ArrayList<>();
+        boolean overnight = BuildQueuePolicy.overnightReady(charging,
+                context.getSystemService(PowerManager.class).isInteractive());
         boolean changed = false;
         for (BuildJob job : jobs) {
-            if ("pause".equals(job.request) || "battery".equals(job.request)) {
-                job.status = "pause".equals(job.request) ? "paused" : "waiting_for_charge";
+            String paused = pauseState(job.request);
+            if (paused != null) {
+                job.status = paused;
                 job.message = pauseMessage(job.status);
                 job.request = "";
                 job.updatedAt = System.currentTimeMillis();
@@ -150,15 +154,13 @@ final class BuildQueue {
             BuildJob job = jobs.get(i);
             if (BuildQueuePolicy.terminal(job.status)) continue;
             if ("paused".equals(job.status) || "cancel".equals(job.request)) break;
-            boolean ready = job.storageReady(context);
-            if (!ready && !"waiting_for_storage".equals(job.status)) {
-                job.status = "waiting_for_storage";
+            String waiting = !job.storageReady(context) ? "waiting_for_storage" :
+                    job.overnight && !overnight ? "waiting_for_overnight" : null;
+            if (waiting == null && ("waiting_for_storage".equals(job.status) ||
+                    "waiting_for_overnight".equals(job.status))) waiting = "queued";
+            if (waiting != null && !waiting.equals(job.status)) {
+                job.status = waiting;
                 job.message = pauseMessage(job.status);
-                job.updatedAt = System.currentTimeMillis();
-                changed = true;
-            } else if (ready && "waiting_for_storage".equals(job.status)) {
-                job.status = "queued";
-                job.message = "";
                 job.updatedAt = System.currentTimeMillis();
                 changed = true;
             }
@@ -183,9 +185,28 @@ final class BuildQueue {
     }
 
     static String pauseMessage(String state) {
+        if ("waiting_for_overnight".equals(state) || "queued".equals(state)) return "";
         if ("waiting_for_storage".equals(state)) return "Put the games card back in to continue the build.";
         return "waiting_for_charge".equals(state) ? "Battery below 20 percent - plug in to continue."
                 : "Completed files are saved.";
+    }
+
+    static String pauseState(String request) {
+        switch (request) {
+            case "pause": return "paused";
+            case "battery": return "waiting_for_charge";
+            case "overnight": return "waiting_for_overnight";
+            default: return null;
+        }
+    }
+
+    static synchronized BuildJob waitingForOvernight(Context context) throws IOException {
+        for (BuildJob job : read(context)) {
+            if (!BuildQueuePolicy.terminal(job.status)) {
+                return "waiting_for_overnight".equals(job.status) ? job : null;
+            }
+        }
+        return null;
     }
 
     static synchronized boolean waitingForCharge(Context context) throws IOException {
@@ -250,10 +271,14 @@ final class BuildQueue {
     }
 
     static synchronized void requestBatteryPause(Context context, String id) throws IOException {
+        requestConditionPause(context, id, "battery");
+    }
+
+    static synchronized void requestConditionPause(Context context, String id, String reason) throws IOException {
         List<BuildJob> jobs = read(context);
         BuildJob job = find(jobs, id);
         if (!BuildQueuePolicy.terminal(job.status) && job.request.isEmpty()) {
-            job.request = "battery";
+            job.request = reason;
             job.updatedAt = System.currentTimeMillis();
             publish(context, jobs);
         }

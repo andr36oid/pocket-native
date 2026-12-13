@@ -52,7 +52,7 @@ pub fn generate(
     overrides: Option<&Path>,
     events: &(dyn Fn(Event) + Sync),
 ) -> Result<Generated, String> {
-    generate_bounded(rom, pick, overrides, None, &|| false, events)
+    generate_bounded(rom, pick, overrides, None, false, &|| false, events)
 }
 
 pub(crate) fn generate_bounded(
@@ -60,6 +60,7 @@ pub(crate) fn generate_bounded(
     pick: impl FnOnce(&Title) -> PathBuf,
     overrides: Option<&Path>,
     c_budget: Option<usize>,
+    durable: bool,
     paused: &dyn Fn() -> bool,
     events: &(dyn Fn(Event) + Sync),
 ) -> Result<Generated, String> {
@@ -108,7 +109,16 @@ pub(crate) fn generate_bounded(
         .map(|(i, ((name, program), analysis))| codegen::Unit { module: (i > 0).then_some(name.as_str()), program, analysis })
         .collect();
     let write = |path: &Path, contents: &[u8]| {
-        std::fs::write(path, contents).map_err(|error| format!("could not write {}, {error}", path.display()))
+        if paused() {
+            return Err(std::io::Error::other("Build paused"));
+        }
+        use std::io::Write;
+        let mut file = std::fs::File::create(path)?;
+        file.write_all(contents)?;
+        if durable {
+            file.sync_all()?;
+        }
+        Ok(())
     };
     let folder = if files.is_empty() { dir.clone() } else { dir.join("hand") };
     std::fs::create_dir_all(&folder).map_err(|error| format!("could not create {}, {error}", folder.display()))?;
@@ -117,10 +127,7 @@ pub(crate) fn generate_bounded(
     let mut bytes = 0;
     let a64 = std::env::var_os("RECOMP_A64").is_some_and(|value| value == "1");
     codegen::generate_to(&units, &replaced, a64, c_budget, |name, contents| {
-        if paused() {
-            return Err(std::io::Error::other("Build paused"));
-        }
-        std::fs::write(dir.join(&name), contents.as_bytes())?;
+        write(&dir.join(&name), contents.as_bytes())?;
         if name.ends_with(".c") || name.ends_with(".S") {
             sources.push(name.clone());
         }
@@ -150,7 +157,8 @@ pub(crate) fn generate_bounded(
     }
     for file in &files {
         let name = format!("hand/{}", file.path.file_name().unwrap_or_default().to_string_lossy());
-        write(&dir.join(&name), file.source.as_bytes())?;
+        write(&dir.join(&name), file.source.as_bytes())
+            .map_err(|error| format!("could not write {name}, {error}"))?;
         sources.push(name);
     }
     events(Event::Generated { files: fresh.len(), bytes, overrides: replaced.len() });

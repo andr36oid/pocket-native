@@ -40,6 +40,8 @@ public final class ConsoleBuilder extends Service {
     private final Runnable afterGameStart = this::runNext;
     private PowerManager.WakeLock wake;
     private long started, carried, lastNotice;
+    private int lastStartId;
+    private boolean waitingOvernight;
 
     static boolean running() { return active != null; }
 
@@ -85,17 +87,32 @@ public final class ConsoleBuilder extends Service {
         return new Battery(context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
     }
 
-    private final BroadcastReceiver charger = new BroadcastReceiver() {
+    private String conditionPause(BuildJob job, Battery state) {
+        if (job.overnight && !BuildQueuePolicy.overnightReady(state.charging,
+                getSystemService(PowerManager.class).isInteractive())) {
+            return "overnight";
+        }
+        return state.low() ? "battery" : null;
+    }
+
+    private final BroadcastReceiver powerChanges = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            Battery state = new Battery(intent);
-            holdAwake(state.charging);
+            Battery state = Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())
+                    ? new Battery(intent) : battery(context);
             BuildJob job = active;
-            if (job == null || !state.low()) return;
+            if (job == null) {
+                holdAwake(false);
+                if (waitingOvernight) runNext();
+                return;
+            }
+            String pause = conditionPause(job, state);
+            holdAwake(state.charging && pause == null);
+            if (pause == null) return;
             try {
-                BuildQueue.requestBatteryPause(ConsoleBuilder.this, job.jobId);
+                BuildQueue.requestConditionPause(ConsoleBuilder.this, job.jobId, pause);
                 signal(job);
             } catch (IOException failure) {
-                Log.w("PocketNative", "Could not pause for low battery", failure);
+                Log.w("PocketNative", "Could not pause after a power change", failure);
             }
         }
     };
@@ -104,7 +121,10 @@ public final class ConsoleBuilder extends Service {
         super.onCreate();
         wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pocketnative:console-build");
         wake.setReferenceCounted(false);
-        registerReceiver(charger, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        registerReceiver(powerChanges, filter);
         getSystemService(NotificationManager.class).createNotificationChannel(
                 new NotificationChannel(CHANNEL, "Game builds", NotificationManager.IMPORTANCE_LOW));
     }
@@ -112,6 +132,7 @@ public final class ConsoleBuilder extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        lastStartId = startId;
         startForeground(NOTICE, notice(active));
         if (active == null) {
             runNext();
@@ -127,6 +148,7 @@ public final class ConsoleBuilder extends Service {
 
     private void runNext() {
         main.removeCallbacks(afterGameStart);
+        waitingOvernight = false;
         long startDelay = Launcher.gameStartDelay();
         if (startDelay > 0) {
             main.postDelayed(afterGameStart, startDelay);
@@ -147,12 +169,22 @@ public final class ConsoleBuilder extends Service {
                     return;
                 }
             }
+            BuildJob overnight = BuildQueue.waitingForOvernight(this);
+            if (overnight != null) {
+                waitingOvernight = true;
+                holdAwake(false);
+                getSystemService(NotificationManager.class).notify(NOTICE, notice(overnight));
+                return;
+            }
             if (BuildQueue.waitingForCharge(this)) ConsoleEvents.whenCharging(this);
         } catch (IOException failure) {
             Log.w("PocketNative", "Could not open the build queue", failure);
         }
-        stopForeground(STOP_FOREGROUND_REMOVE);
-        stopSelf();
+        stopIfIdle();
+    }
+
+    private void stopIfIdle() {
+        if (stopSelfResult(lastStartId)) stopForeground(STOP_FOREGROUND_REMOVE);
     }
 
     private void signal(BuildJob job) throws IOException {
@@ -167,7 +199,7 @@ public final class ConsoleBuilder extends Service {
 
     @Override public void onDestroy() {
         main.removeCallbacks(afterGameStart);
-        unregisterReceiver(charger);
+        unregisterReceiver(powerChanges);
         holdAwake(false);
         super.onDestroy();
     }
@@ -187,7 +219,8 @@ public final class ConsoleBuilder extends Service {
         int progress = job == null ? 0 : BuildQueuePolicy.percent(job.state(), job.doneWeight, job.totalWeight);
         return new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle(job == null ? "Pocket Native" : job.name)
-                .setContentText(job == null ? "Opening build" : job.phase())
+                .setContentText(job == null ? "Opening build" :
+                        "waiting_for_overnight".equals(job.status) ? null : job.phase())
                 .setProgress(100, progress, progress == 0).setOnlyAlertOnce(true).setOngoing(true)
                 .setContentIntent(open).build();
     }
@@ -200,8 +233,9 @@ public final class ConsoleBuilder extends Service {
             checkRequested(job);
             if (!hasEnoughMemory(this)) throw new IOException(BuildMemory.MESSAGE);
             if (!available()) throw new IOException("This image does not include the offline compiler");
-            if (battery(this).low()) {
-                BuildQueue.requestBatteryPause(this, job.jobId);
+            String pause = conditionPause(job, battery(this));
+            if (pause != null) {
+                BuildQueue.requestConditionPause(this, job.jobId, pause);
                 checkRequested(job);
             }
             job.chooseWork(this);
@@ -260,8 +294,7 @@ public final class ConsoleBuilder extends Service {
             if (!stopJob(job, failure)) {
                 main.post(() -> {
                     active = null;
-                    stopForeground(STOP_FOREGROUND_REMOVE);
-                    stopSelf();
+                    stopIfIdle();
                 });
                 return;
             }
@@ -275,13 +308,10 @@ public final class ConsoleBuilder extends Service {
     private boolean stopJob(BuildJob job, Exception problem) {
         synchronized (BuildQueue.class) {
             try {
-                switch (BuildQueue.request(this, job.jobId)) {
-                    case "pause":
-                        job.status = "paused";
-                        job.message = BuildQueue.pauseMessage(job.status);
-                        break;
-                    case "battery":
-                        job.status = "waiting_for_charge";
+                String request = BuildQueue.request(this, job.jobId);
+                switch (request) {
+                    case "pause": case "battery": case "overnight":
+                        job.status = BuildQueue.pauseState(request);
                         job.message = BuildQueue.pauseMessage(job.status);
                         break;
                     case "cancel":
