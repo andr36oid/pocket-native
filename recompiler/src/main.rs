@@ -24,12 +24,12 @@ usage, 3dsrecomp analyze <rom>
        3dsrecomp verify <rom> <library> [count]
        3dsrecomp shaders <rom> [<dir> [precache [<title list> [<other titles' lists>...]]]]
        3dsrecomp learn <rom> <a run's shaders.txt> <title list>
-       3dsrecomp decrypt <.cia or .3ds> <out.3ds> [--keys <aes_keys.txt>]
+       3dsrecomp decrypt <.cia, .cci or .3ds> <out.3ds> [--keys <aes_keys.txt> | --bios <dir>]
        3dsrecomp kit <rom> <out> [--kit <dir>] [--work <dir>] [--keys <aes_keys.txt>] [--precache] [--game-only] [--prepare | --finish]
-       3dsrecomp console-prepare <rom> <work> [--kit <titles dir>] [--keys <aes_keys.txt>]
+       3dsrecomp console-prepare <rom> <work> [--kit <titles dir>] [--keys <aes_keys.txt> | --bios <dir>]
        3dsrecomp console-compile <work>
        3dsrecomp console-finish <work>
-       3dsrecomp console-preview-prepare <rom> <work> [--kit <titles dir>] [--keys <aes_keys.txt>]
+       3dsrecomp console-preview-prepare <rom> <work> [--kit <titles dir>] [--keys <aes_keys.txt> | --bios <dir>]
        3dsrecomp console-preview-finish <work>
 
 build without a dir works in the cache and installs the library where
@@ -60,6 +60,7 @@ struct Options {
     /// "prepare" writes the C and the commands for it, "finish" the rest.
     step: Option<&'static str>,
     keys: Option<PathBuf>,
+    bios: Option<PathBuf>,
 }
 
 fn main() {
@@ -84,6 +85,7 @@ fn main() {
             "--prepare" => options.step = Some("prepare"),
             "--finish" => options.step = Some("finish"),
             "--keys" => options.keys = Some(value().into()),
+            "--bios" => options.bios = Some(value().into()),
             other if other.starts_with("--") => {
                 eprintln!("unknown option {other}\n{USAGE}");
                 exit(2);
@@ -95,7 +97,8 @@ fn main() {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         [verb @ ("console-prepare" | "console-preview-prepare"), rom, work] =>
             console_result(recomp3ds::console::prepare(Path::new(rom), Path::new(work),
-                options.kit.as_deref(), options.keys.as_deref(), &print_event, verb == "console-preview-prepare")),
+                options.kit.as_deref(), options.keys.as_deref(), options.bios.as_deref(),
+                &print_event, verb == "console-preview-prepare")),
         #[cfg(any(target_os = "linux", target_os = "android"))]
         ["console-compile", work] => console_result(recomp3ds::console::compile(Path::new(work))),
         #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -110,7 +113,7 @@ fn main() {
         ["shaders", rom, dir, "precache", ref lists @ ..] => shaders(rom, Some(Path::new(dir)), Some(lists.iter().map(Path::new).collect())),
         ["learn", rom, recorded, list] => learn(rom, Path::new(recorded), Path::new(list)),
         ["decrypt", game, out] => {
-            let keys = options.keys.as_deref().map(decrypt::load_keys).transpose();
+            let keys = decrypt::load_key_sources(options.keys.as_deref(), options.bios.as_deref());
             if let Err(error) = keys.and_then(|keys| decrypt::decrypt(Path::new(game), Path::new(out), keys.as_ref())) {
                 eprintln!("{error}");
                 exit(1);

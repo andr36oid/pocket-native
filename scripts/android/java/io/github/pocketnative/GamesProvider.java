@@ -174,8 +174,9 @@ public final class GamesProvider extends ContentProvider {
                             ? "Battery below 20 percent - the build will wait for the charger.\n\n"
                             : "Charger disconnected - building pauses below 20 percent and continues when plugged in.\n\n") +
                     "A supported phone with at least 4 GB of memory can build much faster with the official Pocket Native app. " +
-                    "A PC can build much faster with the Pocket Native kit.\n\n" + BuildMemory.importHelp() +
-                    "\n\n" + BuildInput.KEYS_NOTICE;
+                    "A PC can build much faster with the Pocket Native kit.\n\n" + BuildMemory.importHelp();
+            int keysHelp = context.getResources().getIdentifier("encrypted_card_key_help", "string", context.getPackageName());
+            if (keysHelp != 0) notice += "\n\n" + context.getString(keysHelp);
         }
         result.putBoolean("build_allowed", memory && tools);
         result.putBoolean("overnight_supported", true);

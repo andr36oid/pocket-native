@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use aes::cipher::generic_array::GenericArray;
@@ -16,6 +16,17 @@ const MU: u64 = 0x200;
 const PLAIN: [&[u8]; 4] = [b".code", b"banner", b"icon", b"logo"];
 const CHUNK: u64 = 16 << 20;
 
+const KEY_GENERATOR: u128 = 0x1ff9e9aac5fe0408024591dc5d52768a;
+// Retail CIA ticket inputs. The paired KeyX comes from the user's Boot9.
+const CIA_COMMON_Y: [u128; 6] = [
+    0xd07b337f9ca4385932a2e25723232eb9,
+    0x0c767230f0998f1c46828202faacbe4c,
+    0xc475cb3ab8c788bb575e12a10907b8a4,
+    0xe486eee3d0c09c902f6686d4c06f649f,
+    0xed31ba9c04b067506c4497a35b7804fc,
+    0x5e66998ab4e8931606850fd7a16dd755,
+];
+
 /// the console's keys from its aes_keys.txt, by lowercase name.
 pub type Keys = HashMap<String, u128>;
 
@@ -23,10 +34,83 @@ pub fn load_keys(path: &Path) -> Result<Keys, String> {
     let text = std::fs::read(path).map_err(|e| format!("{}, {e}", path.display()))?;
     let text = String::from_utf8_lossy(&text);
     let pairs = text.trim_start_matches('\u{feff}').lines().filter_map(|line| {
+        let line = line.split('#').next()?;
         let (name, value) = line.trim().split_once('=')?;
         Some((name.trim().to_ascii_lowercase(), u128::from_str_radix(value.trim(), 16).ok()?))
     });
     Ok(pairs.collect())
+}
+
+/// Explicit aes_keys.txt retains precedence. The card fallback stays in memory.
+pub fn load_key_sources(explicit: Option<&Path>, bios: Option<&Path>) -> Result<Option<Keys>, String> {
+    if let Some(path) = explicit {
+        return load_keys(path).map(Some);
+    }
+    let Some(bios) = bios else { return Ok(None) };
+    let mut keys = Keys::new();
+    let mut invalid = None;
+    for name in ["boot9.bin", "boot9_prot.bin"] {
+        match boot9_key_x(&bios.join(name)) {
+            Ok(Some((cartridge, ticket))) => {
+                keys.insert("slot0x2ckeyx".into(), cartridge);
+                keys.insert("slot0x3dkeyx".into(), ticket);
+                break;
+            }
+            Ok(None) => (),
+            Err(error) => invalid = Some(format!("{name}: {error}")),
+        }
+    }
+
+    let sidecar = bios.join("3dsdec.keys");
+    match sidecar.metadata() {
+        Ok(meta) if meta.is_file() && meta.len() <= 128 * 1024 => {
+            for (name, value) in load_keys(&sidecar)? {
+                if matches!(name.as_str(), "slot0x2ckeyx" | "slot0x25keyx" | "slot0x18keyx" | "slot0x1bkeyx" | "slot0x3dkeyx") {
+                    keys.entry(name).or_insert(value);
+                } else if let Some(index) = name.strip_prefix("common").and_then(|i| i.parse::<u8>().ok()) {
+                    // 3dsdec uses normal AES keys in its commonN entries.
+                    keys.insert(format!("commonnormal{index}"), value);
+                }
+            }
+        }
+        Ok(_) => return Err("bios/3dsdec.keys must be a regular key file up to 128 KiB".into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("reading bios/3dsdec.keys: {e}")),
+    }
+    if keys.is_empty() {
+        return invalid.map_or(Ok(None), Err);
+    }
+    if keys.contains_key("slot0x3dkeyx") {
+        for (index, key_y) in CIA_COMMON_Y.into_iter().enumerate() {
+            keys.insert(format!("common{index}"), key_y);
+        }
+    }
+    keys.insert("generator".into(), KEY_GENERATOR);
+    Ok(Some(keys))
+}
+
+fn boot9_key_x(path: &Path) -> Result<Option<(u128, u128)>, String> {
+    let read = || -> std::io::Result<(u128, u128)> {
+        let mut file = File::open(path)?;
+        let meta = file.metadata()?;
+        let base = match (meta.is_file(), meta.len()) {
+            (true, 0x8000) => 0,
+            (true, 0x10000) => 0x8000,
+            _ => return Err(std::io::Error::new(ErrorKind::InvalidData, "expected a 32 KiB protected or 64 KiB full Boot9 dump")),
+        };
+        let mut key_x = |offset: u64| {
+            let mut bytes = [0; 16];
+            file.seek(SeekFrom::Start(base + offset))?;
+            file.read_exact(&mut bytes)?;
+            Ok::<_, std::io::Error>(u128::from_be_bytes(bytes))
+        };
+        Ok((key_x(0x59d0)?, key_x(0x5a20)?))
+    };
+    match read() {
+        Ok(keys) => Ok(Some(keys)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// the key the console's scrambler makes of a slot's key X and a key Y.
@@ -35,7 +119,12 @@ fn normal_key(keys: &Keys, slot: u8, key_y: u128) -> Result<Aes128, String> {
     let generator = keys.get("generator");
     let (Some(&x), Some(&generator)) = (x, generator) else {
         let missing: Vec<String> = [(x.is_none(), format!("slot0x{slot:02X}KeyX")), (generator.is_none(), "generator".into())].into_iter().filter_map(|(gone, name)| gone.then_some(name)).collect();
-        return Err(format!("the aes_keys.txt given has no {} line: it needs your console's full aes_keys.txt", missing.join(" or ")));
+        let source = if matches!(slot, 0x25 | 0x18 | 0x1B) && generator.is_some() {
+            "Supply it in bios/3dsdec.keys alongside Boot9, or put the full aes_keys.txt in Pocket Native on the games card."
+        } else {
+            "Supply the required keys in aes_keys.txt, or put boot9.bin or boot9_prot.bin in the games card's bios folder."
+        };
+        return Err(format!("Missing {}. {source}", missing.join(" or ")));
     };
     Ok(Aes128::new(&GenericArray::from(((x.rotate_left(2) ^ key_y).wrapping_add(generator)).rotate_left(87).to_be_bytes())))
 }
@@ -88,15 +177,20 @@ fn body(signed: &[u8]) -> Result<usize, String> {
 pub fn title_key(ticket: &[u8], keys: Option<&Keys>) -> Result<Aes128, String> {
     let at = body(ticket)?;
     let field = |from: usize, to: usize| ticket.get(at + from..at + to).ok_or("the ticket is cut short");
-    let common = format!("common{}", field(0xB1, 0xB2)?[0]);
-    let Some((keys, &common_key)) = keys.and_then(|keys| Some((keys, keys.get(&common)?))) else {
-        return Err(format!("the .cia is encrypted with its title key, as eShop games are: it needs your console's full aes_keys.txt, with the slot0x3DKeyX and {common} lines"));
+    let index = field(0xB1, 0xB2)?[0];
+    let common = format!("common{index}");
+    let key = if let Some(&normal) = keys.and_then(|keys| keys.get(&format!("commonnormal{index}"))) {
+        Aes128::new(&GenericArray::from(normal.to_be_bytes()))
+    } else if let Some((keys, &key_y)) = keys.and_then(|keys| Some((keys, keys.get(&common)?))) {
+        normal_key(keys, 0x3D, key_y)?
+    } else {
+        return Err(format!("Missing CIA {common} key. Supply a Boot9 dump in the games card's bios folder, or provide {common} in bios/3dsdec.keys or the full aes_keys.txt."));
     };
     let mut iv = [0u8; 16];
     iv[..8].copy_from_slice(field(0x9C, 0xA4)?);
-    let mut key: [u8; 16] = field(0x7F, 0x8F)?.try_into().unwrap();
-    cbc(&normal_key(keys, 0x3D, common_key)?, iv, &mut key);
-    Ok(Aes128::new(&GenericArray::from(key)))
+    let mut title_key: [u8; 16] = field(0x7F, 0x8F)?.try_into().unwrap();
+    cbc(&key, iv, &mut title_key);
+    Ok(Aes128::new(&GenericArray::from(title_key)))
 }
 
 /// a TMD's contents: id, index, type and size.
@@ -222,12 +316,22 @@ fn decrypt_contents(src: &mut dyn ReadAt, from: u64, dst: &mut (impl Write + See
                 continue;
             }
             let name = &file[..file[..8].iter().position(|&b| b == 0).unwrap_or(8)];
-            let key = if name == b"icon" || name == b"banner" { &base } else { &secondary };
             let at = 0x200 + offset;
-            copy_region(src, from + exefs + at, dst, to + exefs + at, size.div_ceil(MU) * MU, Some(Ctr::new(key, partition, 2, at))).map_err(io)?;
+            let bytes = size.div_ceil(MU) * MU;
+            if name.is_empty() || !name.iter().all(u8::is_ascii_graphic) || at + bytes > exefs_size {
+                return Err("The ExeFS header did not decrypt with slot0x2CKeyX".into());
+            }
+            let key = if name == b"icon" || name == b"banner" { &base } else { &secondary };
+            copy_region(src, from + exefs + at, dst, to + exefs + at, bytes, Some(Ctr::new(key, partition, 2, at))).map_err(io)?;
         }
     }
     if romfs_size > 0 {
+        let mut magic = [0; 4];
+        src.read_at(from + romfs, &mut magic).map_err(io)?;
+        Ctr::new(&secondary, partition, 3, 0).apply(&mut magic);
+        if &magic != b"IVFC" {
+            return Err(format!("The RomFS header did not decrypt with slot0x{slot:02X}KeyX"));
+        }
         copy_region(src, from + romfs, dst, to + romfs, romfs_size, Some(Ctr::new(&secondary, partition, 3, 0))).map_err(io)?;
     }
     Ok(())
@@ -255,7 +359,7 @@ pub fn ncch(src: &mut dyn ReadAt, from: u64, dst: &mut (impl Write + Seek), to: 
     if !(exefs_size > 0 && PLAIN.contains(&name) || exefs_size == 0 && &start[..4] == b"IVFC") {
         match keys {
             None if !needed => return Ok(()),
-            None => return Err("the game is encrypted: put your console's aes_keys.txt next to it or in the kit's folder, or give it with --keys".into()),
+            None => return Err("The game is encrypted. Put boot9.bin or boot9_prot.bin in the games card's bios folder, or supply aes_keys.txt with --keys.".into()),
             Some(keys) => decrypt_contents(src, from, dst, to, &header, keys)?,
         }
     }

@@ -12,12 +12,11 @@ import android.provider.OpenableColumns;
 import java.io.File;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.Locale;
 
 final class BuildInput {
-    static final String KEYS_NOTICE = "For encrypted games, put your aes_keys.txt in the Pocket Native folder at the top level of the games card.";
-
     private BuildInput() {}
 
     static BuildJob read(Context context, String source, String title) throws IOException {
@@ -78,6 +77,44 @@ final class BuildInput {
         if (root == null) return null;
         File keys = new File(root, "Pocket Native/aes_keys.txt");
         return keys.isFile() && keys.canRead() ? keys : null;
+    }
+
+    static File biosOnCard(File root) {
+        if (root == null) return null;
+        File bios = new File(root, "bios");
+        if (Files.isSymbolicLink(bios.toPath())) return null;
+        for (String name : new String[] {"boot9.bin", "boot9_prot.bin", "3dsdec.keys"}) {
+            File candidate = new File(bios, name);
+            if (!Files.isSymbolicLink(candidate.toPath()) && candidate.isFile() && candidate.canRead()) return bios;
+        }
+        return null;
+    }
+
+    static void addKeyArgs(List<String> args, Context context, Uri source, File workVolume) {
+        File explicit = keys(context, source, workVolume);
+        if (explicit != null) {
+            args.add("--keys");
+            args.add(explicit.getPath());
+            return;
+        }
+        StorageManager storage = context.getSystemService(StorageManager.class);
+        File original = sourcePath(source);
+        StorageVolume originalVolume = original == null ? null : storage.getStorageVolume(original);
+        File bios = null;
+        if (originalVolume != null && originalVolume.isRemovable()) {
+            bios = biosOnCard(originalVolume.getDirectory());
+        } else {
+            for (StorageVolume volume : storage.getStorageVolumes()) {
+                if (!volume.isRemovable() || !(Environment.MEDIA_MOUNTED.equals(volume.getState()) ||
+                        Environment.MEDIA_MOUNTED_READ_ONLY.equals(volume.getState()))) continue;
+                bios = biosOnCard(volume.getDirectory());
+                if (bios != null) break;
+            }
+        }
+        if (bios != null) {
+            args.add("--bios");
+            args.add(bios.getPath());
+        }
     }
 
     static File keys(Context context, Uri source, File workVolume) {

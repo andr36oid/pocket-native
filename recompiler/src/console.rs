@@ -22,6 +22,7 @@ pub fn prepare(
     work: &Path,
     titles: Option<&Path>,
     key_path: Option<&Path>,
+    bios_path: Option<&Path>,
     events: &(dyn Fn(Event) + Sync),
     preview: bool,
 ) -> Result<(), String> {
@@ -29,7 +30,7 @@ pub fn prepare(
     let work = work.canonicalize().map_err(error)?;
     let _lock = lock(&work)?;
     stop_if_paused(&work)?;
-    let keys = key_path.map(decrypt::load_keys).transpose()?;
+    let keys = decrypt::load_key_sources(key_path, bios_path)?;
     let rom = rom.canonicalize().map_err(error)?;
     let say = |line: String| events(Event::Note(line));
     let pause = pause_path(&work);

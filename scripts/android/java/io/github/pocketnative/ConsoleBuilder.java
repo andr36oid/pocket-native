@@ -407,9 +407,27 @@ public final class ConsoleBuilder extends Service {
         String verb = preview ? "console-preview-prepare" : "console-prepare";
         List<String> args = new ArrayList<>(Arrays.asList(verb, rom.getPath(), work.getPath(),
                 "--kit", new File(getFilesDir(), "titles").getPath()));
-        File keys = BuildInput.keys(this, job.source, volume);
-        if (keys != null) args.addAll(Arrays.asList("--keys", keys.getPath()));
+        if (job.decrypt) BuildInput.addKeyArgs(args, this, job.source, volume);
         command(job, args, preview);
+    }
+
+    static void decryptCardImport(Context context, File input, File output, File volume) throws IOException {
+        List<String> args = new ArrayList<>(Arrays.asList(TOOLS + "/3dsrecomp", "decrypt",
+                input.getPath(), output.getPath()));
+        BuildInput.addKeyArgs(args, context, Uri.fromFile(input), volume);
+        Process child = new ProcessBuilder(args).redirectErrorStream(true).start();
+        try (BufferedReader lines = new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
+            String reason = "Card decryption failed";
+            for (String line; (line = lines.readLine()) != null;) {
+                if (!line.isEmpty()) reason = line;
+            }
+            if (child.waitFor() != 0) throw new IOException(reason);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            throw new IOException(stopped);
+        } finally {
+            if (child.isAlive()) child.destroyForcibly();
+        }
     }
 
     private void buildPreview(BuildJob job, File volume) throws IOException, InterruptedException {

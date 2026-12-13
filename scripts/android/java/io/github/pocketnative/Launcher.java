@@ -516,12 +516,14 @@ public class Launcher extends Activity {
                         continue;
                     }
                     for (File folder : folders) {
-                        if (new File(folder, "game.3ds").isFile() && new File(folder, "title.so").isFile()) {
-                            progress.at("Adding " + folder.getName(), 0, 0);
-                            if (settle(this, folder, new File(volume, "games"))) {
-                                count++;
-                            }
-                        }
+                        File rom = CardImportService.sourceRom(folder);
+                        if (rom == null || !new File(folder, "title.so").isFile()) continue;
+                        progress.at("Adding " + folder.getName(), 0, 0);
+                        boolean direct = "game.3ds".equals(rom.getName()) &&
+                                !BuildInput.encrypted(this, Uri.fromFile(rom), ".3ds");
+                        boolean installed = direct ? settle(this, folder, new File(volume, "games")) :
+                                CardImportService.importBuild(this, folder, volume);
+                        if (installed) count++;
                     }
                 }
             }

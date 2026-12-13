@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shown in the build confirmation. Keep filenames and folder names unchanged. -->
+    <string name="encrypted_card_key_help">For encrypted games, Pocket Native uses boot9.bin or boot9_prot.bin from the bios folder on the games card. Some games also need a key from bios/3dsdec.keys. You can use aes_keys.txt in the Pocket Native folder instead.</string>
+</resources>

@@ -6,6 +6,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.util.Log;
@@ -65,45 +66,66 @@ public final class CardImportService extends IntentService {
     void scan(File source, File appFiles) {
         File[] folders = source.listFiles(File::isDirectory);
         if (folders == null) return;
-        File games = new File(appFiles, "games");
         for (File folder : folders) {
             try {
-                File rom = new File(folder, "game.3ds");
-                File library = new File(folder, "title.so");
-                if (!rom.isFile() || !library.isFile()) continue;
-                String title = GameLibrary.titleId(rom);
-                if (GameLibrary.find(this, title) != null) continue;
-                GameLibrary.checkCode(library);
-                if (appFiles.getUsableSpace() < rom.length() + library.length()) {
-                    Log.w("PocketNative", "Not enough space to import " + title);
-                    continue;
-                }
-                publish(folder, games, title);
+                importBuild(this, folder, appFiles);
             } catch (IOException | SecurityException failure) {
                 Log.w("PocketNative", "A card build could not be imported", failure);
             }
         }
     }
 
-    private void publish(File source, File games, String title) throws IOException {
+    static File sourceRom(File folder) {
+        if (Files.isSymbolicLink(folder.toPath())) return null;
+        for (String name : new String[] {"game.3ds", "game.cci", "game.cia"}) {
+            File rom = new File(folder, name);
+            if (!Files.isSymbolicLink(rom.toPath()) && rom.isFile()) return rom;
+        }
+        return null;
+    }
+
+    static synchronized boolean importBuild(Context context, File source, File appFiles) throws IOException {
+        File rom = sourceRom(source);
+        File library = new File(source, "title.so");
+        if (rom == null || Files.isSymbolicLink(library.toPath()) || !library.isFile()) return false;
+        Uri original = Uri.fromFile(rom);
+        String extension = rom.getName().substring("game".length());
+        String title = BuildInput.title(context, original, extension);
+        if (GameLibrary.find(context, title) != null) return false;
+        GameLibrary.checkCode(library);
+        if (appFiles.getUsableSpace() < rom.length() + library.length()) {
+            Log.w("PocketNative", "Not enough space to import " + title);
+            return false;
+        }
+
+        File games = new File(appFiles, "games");
         File incoming = new File(games, ".card-import-" + title);
+        if (Files.isSymbolicLink(incoming.toPath())) throw new IOException("Card import staging is a link");
         Launcher.clearImport(incoming);
         Files.createDirectories(incoming.toPath());
         try {
             for (String name : Launcher.buildFiles(source)) {
-                File from = new File(source, name);
+                File from = "game.3ds".equals(name) ? rom : new File(source, name);
                 if (Files.isSymbolicLink(from.toPath()) || !from.isFile()) continue;
                 File to = new File(incoming, name);
                 Files.createDirectories(to.getParentFile().toPath());
                 long length = from.length();
-                Files.copy(from.toPath(), to.toPath());
-                if (to.length() != length || from.length() != length) {
-                    throw new IOException("The copy of " + name + " is incomplete");
+                if (from.equals(rom) && BuildInput.encrypted(context, original, extension)) {
+                    ConsoleBuilder.decryptCardImport(context, rom, to, appFiles);
+                    if (from.length() != length) throw new IOException("The original game changed during decryption");
+                } else {
+                    Files.copy(from.toPath(), to.toPath());
+                    if (to.length() != length || from.length() != length) {
+                        throw new IOException("The copy of " + name + " is incomplete");
+                    }
                 }
             }
-            if (Launcher.settle(this, incoming, games)) {
-                getContentResolver().notifyChange(GamesProvider.GAMES, null);
+            if (!title.equals(GameLibrary.titleId(new File(incoming, "game.3ds")))) {
+                throw new IOException("The original game's title ID changed");
             }
+            boolean added = Launcher.settle(context, incoming, games);
+            if (added) context.getContentResolver().notifyChange(GamesProvider.GAMES, null);
+            return added;
         } finally {
             Launcher.clearImport(incoming);
         }
