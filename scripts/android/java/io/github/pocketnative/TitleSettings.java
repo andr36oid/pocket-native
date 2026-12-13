@@ -9,7 +9,14 @@ final class TitleSettings {
     private static final Set<String> LAYOUTS = Set.of("auto", "big_top", "swapped", "top_only",
             "bottom_only", "side_by_side", "big_beside", "original");
     // Add a title here after three full-speed gameplay runs with the cap at 60.
-    private static final Set<String> MEASURED_AT_60 = Set.of();
+    private static final Set<String> MEASURED_AT_60 = Set.of(
+            "0004000000030800", // Mario Kart 7
+            "0004000000033600", // Ocarina of Time 3D
+            "0004000000054000", // Super Mario 3D Land
+            "0004000000055D00", // Pokémon X
+            "00040000000EC300", // The Legend of Zelda: A Link Between Worlds
+            "000400000010BF00"  // Kirby: Triple Deluxe
+    );
 
     private TitleSettings() {}
 

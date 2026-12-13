@@ -87,14 +87,15 @@ public class QueueStoreTest {
     @Test public void settingsKeepUnspecifiedFieldsAndDoNotLeakAcrossTitles() {
         Context context = context();
         Bundle cap = new Bundle();
-        cap.putInt("frame_cap", 60);
+        cap.putInt("frame_cap", 20);
         assertTrue(TitleSettings.set(context, MARIO, cap));
         Bundle layout = new Bundle();
         layout.putString("screen_layout", "swapped");
         assertTrue(TitleSettings.set(context, MARIO, layout));
-        assertEquals(60, TitleSettings.effectiveCap(context, MARIO));
+        assertEquals(20, TitleSettings.effectiveCap(context, MARIO));
         assertEquals("swapped", TitleSettings.layout(context, MARIO));
-        assertEquals(30, TitleSettings.effectiveCap(context, POKEMON));
+        assertEquals(0, TitleSettings.cap(context, POKEMON));
+        assertEquals(60, TitleSettings.effectiveCap(context, POKEMON));
         assertEquals("auto", TitleSettings.layout(context, POKEMON));
     }
 

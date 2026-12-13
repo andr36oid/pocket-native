@@ -30,7 +30,13 @@ public final class BuildQueueTest {
         check(!TitleSettings.validCap(45), "unsupported frame cap");
         check(TitleSettings.validLayout("swapped") && TitleSettings.validLayout("bottom_only") &&
                 TitleSettings.validLayout("auto") && !TitleSettings.validLayout("other"), "supported screen layouts");
-        check(TitleSettings.defaultCap("0004000000054000") == 30, "SM3DL did not hold full speed at 60");
+        check(TitleSettings.defaultCap("0004000000054000") == 60, "SM3DL held full speed at 60");
+        check(TitleSettings.defaultCap("0004000000033600") == 60, "OoT held full speed at 60");
+        check(TitleSettings.defaultCap("0004000000030800") == 60, "Mario Kart 7 held full speed at 60");
+        check(TitleSettings.defaultCap("0004000000055D00") == 60, "Pokémon X held full speed at 60");
+        check(TitleSettings.defaultCap("000400000010BF00") == 60, "Kirby held full speed at 60");
+        check(TitleSettings.defaultCap("00040000000EC300") == 60, "A Link Between Worlds held full speed at 60");
+        check(TitleSettings.defaultCap("0004000000086300") == 30, "Animal Crossing fell below full speed at 60");
         check(TitleSettings.defaultCap("0004000000000000") == 30, "unmeasured default");
     }
 

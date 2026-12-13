@@ -205,13 +205,13 @@ public class BugHuntTest {
         start.invoke(launcher, game, true);
         Intent first = shadowOf(launcher).getNextStartedActivity();
         assertFalse(first.hasExtra("launcher_frame_cap"));
-        assertEquals("30", first.getStringExtra("launcher_default_frame_cap"));
+        assertEquals("60", first.getStringExtra("launcher_default_frame_cap"));
 
         Bundle settings = new Bundle();
-        settings.putInt("frame_cap", 60);
+        settings.putInt("frame_cap", 30);
         assertTrue(TitleSettings.set(context, MARIO, settings));
         start.invoke(launcher, game, true);
-        assertEquals("60", shadowOf(launcher).getNextStartedActivity().getStringExtra("launcher_frame_cap"));
+        assertEquals("30", shadowOf(launcher).getNextStartedActivity().getStringExtra("launcher_frame_cap"));
     }
 
     @Test public void usesKeysInTheReachableCardRootFolder() throws Exception {
