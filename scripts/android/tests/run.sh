@@ -11,8 +11,8 @@ mkdir "$work/classes"
 export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djava.io.tmpdir=$work"
 mapfile -t sources < <(find "$android/java" -name '*.java')
 javac --release 11 -cp "$jar" -d "$work/classes" "${sources[@]}" \
-    "$android/tests/BuildQueueTest.java" "$android/tests/ConsoleBuilderTest.java" "$android/tests/TruncationProof.java" "$android/tests/BuildTimingTest.java" "$android/tests/BuildSpaceTest.java"
-for test in BuildQueueTest ConsoleBuilderTest BuildTimingTest BuildSpaceTest; do
+    "$android/tests/BuildQueueTest.java" "$android/tests/ConsoleBuilderTest.java" "$android/tests/TruncationProof.java" "$android/tests/BuildTimingTest.java" "$android/tests/BuildSpaceTest.java" "$android/tests/SaveImportTest.java"
+for test in BuildQueueTest ConsoleBuilderTest BuildTimingTest BuildSpaceTest SaveImportTest; do
     java -cp "$work/classes:$jar" "io.github.pocketnative.$test"
 done
 java -cp "$work/classes:$jar" io.github.pocketnative.TruncationProof "$work"

@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import java.io.IOException;
 import java.util.Arrays;
+import java.io.File;
 import java.util.List;
 
 /** Publishes installed games and Yasaburo's private build queue and settings. */
@@ -105,6 +106,30 @@ public final class GamesProvider extends ContentProvider {
                     CardImportService.request(context);
                     ConsoleBuilder.kick(context);
                     break;
+                case "save_backups": {
+                    // 3DS save import (2026-12-13): Checkpoint and JKSM backups of this game on the cards
+                    List<SaveImport.Backup> found = SaveImport.backups(SaveImport.roots(context), title(arg),
+                            extras == null ? "" : extras.getString("name", ""));
+                    String[] labels = new String[found.size()], paths = new String[found.size()];
+                    for (int i = 0; i < labels.length; i++) {
+                        labels[i] = found.get(i).tool + " - " + found.get(i).dir.getName();
+                        paths[i] = found.get(i).dir.getAbsolutePath();
+                    }
+                    result.putStringArray("backup_labels", labels);
+                    result.putStringArray("backup_paths", paths);
+                    break;
+                }
+                case "import_save": {
+                    String game = title(arg), path = extras == null ? null : extras.getString("path");
+                    File folder = GameLibrary.find(context, game);
+                    if (folder == null) throw new IOException("This game has no build here yet. Build it first, then import the save.");
+                    SaveImport.Backup chosen = null;
+                    for (SaveImport.Backup b : SaveImport.backups(SaveImport.roots(context), game,
+                            extras.getString("name", ""))) if (b.dir.getAbsolutePath().equals(path)) chosen = b;
+                    if (chosen == null) throw new IOException("That backup is not there any more.");
+                    SaveImport.importInto(chosen.dir, new File(folder, "data/user/savedata/" + game.toUpperCase(java.util.Locale.ROOT)));
+                    break;
+                }
                 case "failure_report":
                     result.putString("report_text", failureReport(context, BuildQueue.failedJob(context, arg)));
                     break;
