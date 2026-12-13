@@ -23,6 +23,7 @@ pub fn prepare(
     titles: Option<&Path>,
     key_path: Option<&Path>,
     events: &(dyn Fn(Event) + Sync),
+    preview: bool,
 ) -> Result<(), String> {
     let start = Instant::now();
     let work = work.canonicalize().map_err(error)?;
@@ -31,7 +32,7 @@ pub fn prepare(
     let keys = key_path.map(decrypt::load_keys).transpose()?;
     let rom = rom.canonicalize().map_err(error)?;
     let say = |line: String| events(Event::Note(line));
-    let pause = work.join("pause");
+    let pause = pause_path(&work);
     let paused = || pause.exists();
     let game = kit::unpacked_pausable(&rom, &work, keys.as_ref(), &say, &paused)?;
     let title = Title::load(&game).map_err(error)?;
@@ -41,7 +42,7 @@ pub fn prepare(
     let overrides = overrides.as_deref().filter(|path| path.is_dir());
     let dir = work.join("recomp");
     let library = dir.join(abi::library_name(program_id));
-    let cache_dir = cache::directory();
+    let cache_dir = if preview { None } else { cache::directory() };
     let cache_key = cache_dir.as_ref().and_then(|_| match cache::key(&title, overrides) {
         Ok(key) => Some(key),
         Err(problem) => {
@@ -60,8 +61,8 @@ pub fn prepare(
         Vec::new()
     } else {
         stop_if_paused(&work)?;
-        build::generate_bounded(&game, |_| dir.clone(), overrides, Some(C_INSTRUCTIONS),
-            true, &paused, events)?.sources
+        let limits = build::ConsoleLimits { instructions_per_file: C_INSTRUCTIONS, preview };
+        build::generate_bounded(&game, |_| dir.clone(), overrides, Some(limits), &paused, events)?.sources
     };
     if let Some(parts) = title.mii_parts() {
         let mii = dir.join("CFL_Res.dat");
@@ -187,7 +188,7 @@ fn compile_object(dir: &Path, name: &str, object: &Path, work: &Path) -> Result<
     Ok((peak, begin))
 }
 
-pub fn finish(work: &Path) -> Result<(), String> {
+pub fn finish(work: &Path, preview: bool) -> Result<(), String> {
     let start = Instant::now();
     let work = work.canonicalize().map_err(error)?;
     let _lock = lock(&work)?;
@@ -200,7 +201,9 @@ pub fn finish(work: &Path) -> Result<(), String> {
     fs::create_dir_all(&output).map_err(error)?;
     let rom = output.join("game.3ds");
     if !rom.is_file() {
-        if prepared.game.starts_with(&work) && !prepared.game.is_symlink() {
+        let preview_source = preview && prepared.game.parent() == work.parent() &&
+            prepared.game.file_name().is_some_and(|name| name == "source.3ds" || name == "source.cci");
+        if (prepared.game.starts_with(&work) || preview_source) && !prepared.game.is_symlink() {
             publish(&prepared.game, &rom)?;
         } else {
             let size = kit::trimmed_size(&prepared.game).map_err(error)?;
@@ -315,7 +318,7 @@ fn wait_child(command: &mut Command, work: &Path, label: &str) -> Result<(libc::
                 return Err(error(why));
             }
         }
-        if !paused && work.join("pause").exists() {
+        if !paused && pause_path(work).exists() {
             paused = true;
             let _ = child.kill();
         }
@@ -363,7 +366,12 @@ fn copy_part(input: &Path, output: &Path, size: u64, work: &Path) -> Result<(), 
 }
 
 fn stop_if_paused(work: &Path) -> Result<(), String> {
-    if work.join("pause").exists() { Err(PAUSED.into()) } else { Ok(()) }
+    if pause_path(work).exists() { Err(PAUSED.into()) } else { Ok(()) }
+}
+
+fn pause_path(work: &Path) -> PathBuf {
+    std::env::var_os("POCKET_NATIVE_BUILD_PAUSE").map(PathBuf::from)
+        .unwrap_or_else(|| work.join("pause"))
 }
 
 fn elf(path: &Path, shared: bool) -> bool {

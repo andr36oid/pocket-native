@@ -52,15 +52,19 @@ pub fn generate(
     overrides: Option<&Path>,
     events: &(dyn Fn(Event) + Sync),
 ) -> Result<Generated, String> {
-    generate_bounded(rom, pick, overrides, None, false, &|| false, events)
+    generate_bounded(rom, pick, overrides, None, &|| false, events)
+}
+
+pub(crate) struct ConsoleLimits {
+    pub instructions_per_file: usize,
+    pub preview: bool,
 }
 
 pub(crate) fn generate_bounded(
     rom: &Path,
     pick: impl FnOnce(&Title) -> PathBuf,
     overrides: Option<&Path>,
-    c_budget: Option<usize>,
-    durable: bool,
+    limits: Option<ConsoleLimits>,
     paused: &dyn Fn() -> bool,
     events: &(dyn Fn(Event) + Sync),
 ) -> Result<Generated, String> {
@@ -102,6 +106,36 @@ pub(crate) fn generate_bounded(
             )));
         }
     }
+    if limits.as_ref().is_some_and(|limits| limits.preview) {
+        for (index, ((module, _), analysis)) in programs.iter().zip(&mut analyses).enumerate() {
+            let mut candidates: Vec<_> = analysis.functions.iter().map(|(&entry, function)| {
+                let rank = if matches!(function.source, Source::Entry | Source::Override) ||
+                    replaced.iter().any(|override_| {
+                        override_.address & !1 == entry &&
+                            override_.module.as_deref().unwrap_or("executable") == module
+                    }) {
+                    0
+                } else if function.source == Source::Call {
+                    1
+                } else {
+                    2
+                };
+                (rank, entry, function.instructions.len())
+            }).collect();
+            candidates.sort_unstable();
+            let mut budget = if index == 0 { 24_000usize } else { 0 };
+            let keep: std::collections::BTreeSet<_> = candidates.into_iter()
+                .filter_map(|(rank, entry, size)| {
+                    if rank != 0 && size > budget {
+                        return None;
+                    }
+                    budget = budget.saturating_sub(size);
+                    Some(entry)
+                }).collect();
+            analysis.functions.retain(|entry, _| keep.contains(entry));
+        }
+    }
+
     let units: Vec<codegen::Unit> = programs
         .iter()
         .zip(&analyses)
@@ -115,7 +149,7 @@ pub(crate) fn generate_bounded(
         use std::io::Write;
         let mut file = std::fs::File::create(path)?;
         file.write_all(contents)?;
-        if durable {
+        if limits.is_some() {
             file.sync_all()?;
         }
         Ok(())
@@ -126,6 +160,7 @@ pub(crate) fn generate_bounded(
     let mut sources = Vec::new();
     let mut bytes = 0;
     let a64 = std::env::var_os("RECOMP_A64").is_some_and(|value| value == "1");
+    let c_budget = limits.as_ref().map(|limits| limits.instructions_per_file);
     codegen::generate_to(&units, &replaced, a64, c_budget, |name, contents| {
         write(&dir.join(&name), contents.as_bytes())?;
         if name.ends_with(".c") || name.ends_with(".S") {

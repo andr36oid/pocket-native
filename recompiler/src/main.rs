@@ -29,6 +29,8 @@ usage, 3dsrecomp analyze <rom>
        3dsrecomp console-prepare <rom> <work> [--kit <titles dir>] [--keys <aes_keys.txt>]
        3dsrecomp console-compile <work>
        3dsrecomp console-finish <work>
+       3dsrecomp console-preview-prepare <rom> <work> [--kit <titles dir>] [--keys <aes_keys.txt>]
+       3dsrecomp console-preview-finish <work>
 
 build without a dir works in the cache and installs the library where
 Zakuro finds it on its own. shaders with precache also lists the shaders
@@ -91,12 +93,14 @@ fn main() {
     }
     match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        ["console-prepare", rom, work] => console_result(recomp3ds::console::prepare(
-            Path::new(rom), Path::new(work), options.kit.as_deref(), options.keys.as_deref(), &print_event)),
+        [verb @ ("console-prepare" | "console-preview-prepare"), rom, work] =>
+            console_result(recomp3ds::console::prepare(Path::new(rom), Path::new(work),
+                options.kit.as_deref(), options.keys.as_deref(), &print_event, verb == "console-preview-prepare")),
         #[cfg(any(target_os = "linux", target_os = "android"))]
         ["console-compile", work] => console_result(recomp3ds::console::compile(Path::new(work))),
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        ["console-finish", work] => console_result(recomp3ds::console::finish(Path::new(work))),
+        [verb @ ("console-finish" | "console-preview-finish"), work] =>
+            console_result(recomp3ds::console::finish(Path::new(work), verb == "console-preview-finish")),
         ["analyze", rom] => analyze(rom),
         ["build", rom] => build(rom, None, &options),
         ["build", rom, dir] => build(rom, Some(Path::new(dir)), &options),
