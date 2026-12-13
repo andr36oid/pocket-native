@@ -903,8 +903,8 @@ pub struct SelectGate {
 }
 
 impl SelectGate {
-    /// How long SELECT waits for a second button.
-    pub const WAIT: std::time::Duration = std::time::Duration::from_millis(120);
+    /// How long SELECT waits for a second button: a person holding SELECT and reaching for R2 takes this long.
+    pub const WAIT: std::time::Duration = std::time::Duration::from_millis(400);
     /// Frames a quick tap is given to the game after it is let go.
     const TAP: u8 = 4;
 
@@ -964,9 +964,20 @@ mod select_gate_tests {
     #[test]
     fn select_held_alone_reaches_the_game_after_a_moment() {
         let mut g = SelectGate::default();
-        let frames: Vec<_> = (0..10).map(|f| (f * 17, true, false)).collect();
+        let frames: Vec<_> = (0..30).map(|f| (f * 17, true, false)).collect();
         let seen = run(&mut g, &frames);
-        assert_eq!(seen, vec![false, false, false, false, false, false, false, false, true, true]);
+        // 400 ms: frame 24 at 408 ms is the first
+        assert!(seen[..24].iter().all(|&p| !p));
+        assert!(seen[24..].iter().all(|&p| p));
+    }
+
+    // a person holds SELECT, then reaches for R2: on the Ultra 150 ms apart and more (2026-12-13, paused at 120 ms)
+    #[test]
+    fn r2_a_human_moment_later_is_still_a_combination() {
+        let mut g = SelectGate::default();
+        let mut frames: Vec<_> = (0..18).map(|f| (f * 17, true, false)).collect(); // 0 to 289 ms
+        frames.extend((0..10).map(|f| (300 + f * 17, true, true)));
+        assert!(run(&mut g, &frames).iter().all(|&p| !p));
     }
 
     // Super Mario 3D Land paused on the Ultra: frames ran back to back, six of them before R2 joined 50 ms later
@@ -998,8 +1009,8 @@ mod select_gate_tests {
     #[test]
     fn a_long_press_ends_when_let_go() {
         let mut g = SelectGate::default();
-        let mut frames: Vec<_> = (0..12).map(|f| (f * 17, true, false)).collect();
-        frames.extend((0..3).map(|f| (204 + f * 17, false, false)));
-        assert_eq!(&run(&mut g, &frames)[12..], &[false, false, false]);
+        let mut frames: Vec<_> = (0..30).map(|f| (f * 17, true, false)).collect();
+        frames.extend((0..3).map(|f| (510 + f * 17, false, false)));
+        assert_eq!(&run(&mut g, &frames)[30..], &[false, false, false]);
     }
 }
