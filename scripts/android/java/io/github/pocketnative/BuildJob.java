@@ -194,7 +194,10 @@ final class BuildJob {
     }
 
     File pauseFile() { return new File(work, "pause"); }
-    File rom() { return new File(work, "source" + extension); }
+    /** What the build works on: a .3dsx is made a cartridge first (3dsrecomp homebrew). */
+    File rom() { return new File(work, "source" + (".3dsx".equals(extension) ? ".3ds" : extension)); }
+    /** Where the original game is copied to. */
+    File copied() { return new File(work, "source" + extension); }
 
     void appendLog(String text) {
         int from = Math.max(0, text.length() - LOG_LIMIT);

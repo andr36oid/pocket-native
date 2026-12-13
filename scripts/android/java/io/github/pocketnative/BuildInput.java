@@ -36,8 +36,8 @@ final class BuildInput {
         }
         int dot = name.lastIndexOf('.');
         String extension = dot < 0 ? "" : name.substring(dot).toLowerCase(Locale.ROOT);
-        if (!".cia".equals(extension) && !".cci".equals(extension) && !".3ds".equals(extension)) {
-            throw new IOException("Choose a .3ds, .cci or .cia game");
+        if (!supported(extension)) {
+            throw new IOException("Choose a .3ds, .cci, .cia or .3dsx game");
         }
         try (ParcelFileDescriptor.AutoCloseInputStream input = open(context, uri)) {
             FileChannel file = input.getChannel();
@@ -45,7 +45,7 @@ final class BuildInput {
             long bytes = file.size();
             if (bytes <= 0 || (size > 0 && size != bytes)) throw new IOException("The original game's size changed");
             BuildJob job = BuildJob.create(uri, name, extension, bytes, title, BuildTiming.minutes(context, title, bytes));
-            job.decrypt = ".cia".equals(extension) || GameLibrary.cartridgeEncrypted(file);
+            job.decrypt = ".cia".equals(extension) || (!".3dsx".equals(extension) && GameLibrary.cartridgeEncrypted(file));
             return job;
         }
     }
@@ -56,15 +56,42 @@ final class BuildInput {
         }
     }
 
+    static boolean supported(String extension) {
+        return ".cia".equals(extension) || ".cci".equals(extension) || ".3ds".equals(extension) || ".3dsx".equals(extension);
+    }
+
     static boolean encrypted(Context context, Uri uri, String extension) throws IOException {
         if (".cia".equals(extension)) return true;
+        if (".3dsx".equals(extension)) return false;
         try (ParcelFileDescriptor.AutoCloseInputStream input = open(context, uri)) {
             return GameLibrary.cartridgeEncrypted(input.getChannel());
         }
     }
 
-    private static String title(FileChannel file, String extension) throws IOException {
+    static String title(FileChannel file, String extension) throws IOException {
+        if (".3dsx".equals(extension) && homebrew(file)) return homebrewTitleId(file);
         return ".cia".equals(extension) ? GameLibrary.ciaTitleId(file) : GameLibrary.titleId(file, false);
+    }
+
+    private static boolean homebrew(FileChannel file) throws IOException {
+        java.nio.ByteBuffer magic = java.nio.ByteBuffer.allocate(4);
+        file.read(magic, 0);
+        return "3DSX".equals(new String(magic.array(), 0, magic.position(), java.nio.charset.StandardCharsets.US_ASCII));
+    }
+
+    /** As 3dsrecomp homebrew gives it: 0x00040000_F0xxxxx00, xxxxx the low 20 bits of the file's CRC-32. */
+    static String homebrewTitleId(FileChannel file) throws IOException {
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(1 << 16);
+        long at = 0;
+        int count;
+        while ((count = file.read(buffer, at)) > 0) {
+            crc.update(buffer.array(), 0, count);
+            at += count;
+            buffer.clear();
+        }
+        long id = 0x00040000F0000000L | ((crc.getValue() & 0xFFFFFL) << 8);
+        return String.format(Locale.ROOT, "%016X", id);
     }
 
     private static ParcelFileDescriptor.AutoCloseInputStream open(Context context, Uri uri) throws IOException {

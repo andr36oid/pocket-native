@@ -26,6 +26,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -473,7 +474,7 @@ public final class ConsoleBuilder extends Service {
         }
     }
 
-    private void copyGame(BuildJob job) throws IOException {
+    private void copyGame(BuildJob job) throws IOException, InterruptedException {
         if (job.rom().isFile()) return;
         File part = new File(job.work, "source.part");
         try (InputStream input = getContentResolver().openInputStream(job.source);
@@ -501,6 +502,15 @@ public final class ConsoleBuilder extends Service {
             throw new IOException("The selected game's title ID changed");
         }
         job.sourceTitle = title;
+        if (!job.rom().equals(job.copied())) {
+            // a .3dsx: made a cartridge here, which the build and the game list take like any game
+            Files.move(part.toPath(), job.copied().toPath(), StandardCopyOption.REPLACE_EXISTING);
+            File cartridge = new File(job.work, "source.3ds.part");
+            command(job, Arrays.asList("homebrew", job.copied().getPath(), cartridge.getPath()));
+            Files.move(cartridge.toPath(), job.rom().toPath());
+            Files.deleteIfExists(job.copied().toPath());
+            return;
+        }
         Files.move(part.toPath(), job.rom().toPath());
     }
 

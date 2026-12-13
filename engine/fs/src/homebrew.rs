@@ -290,6 +290,26 @@ pub fn to_cxi(file: &[u8]) -> Result<Vec<u8>, FsError> {
     Ok(out)
 }
 
+/// The .3dsx as a one-partition cartridge, its CXI the game partition at 0x4000, as the console's builder and
+/// game list take games.
+pub fn to_cci(file: &[u8]) -> Result<Vec<u8>, FsError> {
+    let cxi = to_cxi(file)?;
+    let start = 0x4000usize;
+    let mut out = vec![0u8; start];
+    out.extend_from_slice(&cxi);
+    out.resize(out.len().next_multiple_of(MEDIA), 0);
+    let h = 0x100;
+    out[h..h + 4].copy_from_slice(b"NCSD");
+    let units = (out.len() / MEDIA) as u32;
+    out[h + 0x04..h + 0x08].copy_from_slice(&units.to_le_bytes());
+    out[h + 0x08..h + 0x10].copy_from_slice(&title_id(file).to_le_bytes());
+    out[h + 0x20..h + 0x24].copy_from_slice(&((start / MEDIA) as u32).to_le_bytes());
+    out[h + 0x24..h + 0x28].copy_from_slice(&((cxi.len().next_multiple_of(MEDIA) / MEDIA) as u32).to_le_bytes());
+    out[0x188 + 5] = 1; // card type: inner device
+    out[0x188 + 4] = 1; // a CTR card
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +381,25 @@ mod tests {
         assert_eq!(title.code().unwrap(), load(&file).unwrap().image);
         assert_eq!(title.exheader.service_access.len(), 34);
         assert_ne!(title.exheader.allowed_svcs[0], 0);
+    }
+
+    /// the console's builder and game list take cartridges: the CXI goes in a one-partition .3ds
+    #[test]
+    fn the_cartridge_holds_the_cxi_as_its_game_partition() {
+        let file = sample();
+        let cci = to_cci(&file).unwrap();
+        assert!(crate::ncsd::Ncsd::detect(&cci));
+        let card = crate::ncsd::Ncsd::parse(&cci).unwrap();
+        let game = card.executable_partition().unwrap();
+        assert_eq!(game.offset, 0x4000);
+        assert_eq!(&cci[game.offset as usize..], &to_cxi(&file).unwrap()[..]);
+        assert_eq!(card.image_size, cci.len() as u64);
+        assert_eq!(card.media_id, title_id(&file));
+        let path = std::env::temp_dir().join(format!("hb-{}.3ds", std::process::id()));
+        std::fs::write(&path, &cci).unwrap();
+        let title = crate::Title::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(title.program_id(), title_id(&file));
     }
 
     /// a real one, when POCKET_TEST_3DSX names it (MineSweeper3D carries a RomFS)

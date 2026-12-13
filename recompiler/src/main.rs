@@ -25,7 +25,7 @@ usage, 3dsrecomp analyze <rom>
        3dsrecomp shaders <rom> [<dir> [precache [<title list> [<other titles' lists>...]]]]
        3dsrecomp learn <rom> <a run's shaders.txt> <title list>
        3dsrecomp decrypt <.cia, .cci or .3ds> <out.3ds> [--keys <aes_keys.txt> | --bios <dir>]
-       3dsrecomp homebrew <.3dsx> <out.cxi>
+       3dsrecomp homebrew <.3dsx> <out.3ds>
        3dsrecomp kit <rom> <out> [--kit <dir>] [--work <dir>] [--keys <aes_keys.txt>] [--precache] [--game-only] [--prepare | --finish]
        3dsrecomp console-prepare <rom> <work> [--kit <titles dir>] [--keys <aes_keys.txt> | --bios <dir>]
        3dsrecomp console-compile <work>
@@ -117,7 +117,7 @@ fn main() {
         ["homebrew", game, out] => {
             let done = std::fs::read(game)
                 .map_err(|error| error.to_string())
-                .and_then(|file| zakuro_fs::homebrew::to_cxi(&file).map_err(|error| error.to_string()))
+                .and_then(|file| zakuro_fs::homebrew::to_cci(&file).map_err(|error| error.to_string()))
                 .and_then(|cxi| std::fs::write(out, cxi).map_err(|error| error.to_string()));
             if let Err(error) = done {
                 eprintln!("{error}");
