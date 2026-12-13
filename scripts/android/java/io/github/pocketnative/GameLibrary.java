@@ -12,6 +12,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -43,6 +44,31 @@ final class GameLibrary {
         File base = new File(context.getFilesDir(), "code");
         File bucket = new File(base, uuid == null ? "primary" : uuid);
         return new File(bucket, folder.getName() + ".so");
+    }
+
+    static File previewMarker(Context context, File folder) {
+        return new File(code(context, folder).getParentFile(), folder.getName() + ".partial");
+    }
+
+    static String previewOwner(Context context, File folder) {
+        if (folder == null) return null;
+        try {
+            return Files.readString(previewMarker(context, folder).toPath());
+        } catch (IOException missing) {
+            return null;
+        }
+    }
+
+    static File previewFolder(Context context, String input, String jobId) {
+        String id = normalize(input);
+        if (id == null) return null;
+        for (File volume : volumes(context)) {
+            File folder = new File(new File(volume, "games"), id);
+            if (jobId.equals(previewOwner(context, folder)) && new File(folder, "game.3ds").isFile()) {
+                return folder;
+            }
+        }
+        return null;
     }
 
     static Map<String, File> games(Context context) {

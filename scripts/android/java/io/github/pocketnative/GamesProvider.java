@@ -23,7 +23,7 @@ public final class GamesProvider extends ContentProvider {
     private static final String YASABURO = "org.andr36oid.yasaburo";
     private static final String REMOTE_CONTROL = "org.andr36oid.remotecontrol";
     private static final String[] BUILD_COLUMNS = {"job_id", COLUMN, "name", "state", "stage",
-            "percent", "done", "total", "remaining_seconds", "elapsed_seconds", "message", "updated_at_ms"};
+            "percent", "done", "total", "remaining_seconds", "elapsed_seconds", "message", "updated_at_ms", "partial"};
 
     @Override public boolean onCreate() {
         return true;
@@ -67,7 +67,7 @@ public final class GamesProvider extends ContentProvider {
             String state = job.state();
             Object[] full = {job.jobId, job.sourceTitle, job.name, state, job.stage(),
                     BuildQueuePolicy.percent(state, job.doneWeight, job.totalWeight), job.done, job.total,
-                    job.remainingSeconds(), job.elapsedMs / 1000, job.message, job.updatedAt};
+                    job.remainingSeconds(), job.elapsedMs / 1000, job.message, job.updatedAt, job.partial ? 1 : 0};
             MatrixCursor.RowBuilder row = cursor.newRow();
             for (int index : indexes) row.add(full[index]);
         }
@@ -137,9 +137,13 @@ public final class GamesProvider extends ContentProvider {
     private static void enqueue(Context context, String title, Bundle extras, Bundle result) throws IOException {
         if (!ConsoleBuilder.hasEnoughMemory(context)) throw new IOException(BuildMemory.MESSAGE);
         if (!ConsoleBuilder.available()) throw new IOException("This image does not include the offline compiler");
-        if (GameLibrary.find(context, title) != null) throw new IOException("This game is already in your library");
+        java.io.File installed = GameLibrary.find(context, title);
+        if (installed != null && GameLibrary.previewOwner(context, installed) == null) {
+            throw new IOException("This game is already in your library");
+        }
         BuildJob job = BuildInput.read(context, extras == null ? null : extras.getString("source_uri"), title);
         job.overnight = extras != null && extras.getBoolean("overnight");
+        job.split = extras != null && extras.getBoolean("split");
         job.availableVolume(context);
         BuildQueue.enqueue(context, job);
         result.putString("job_id", job.jobId);
@@ -168,6 +172,8 @@ public final class GamesProvider extends ContentProvider {
         result.putBoolean("build_allowed", memory && tools);
         result.putBoolean("overnight_supported", true);
         result.putBoolean("failure_report_supported", true);
+        result.putBoolean("split_supported", true);
+        result.putBoolean("partial_build", GameLibrary.previewOwner(context, GameLibrary.find(context, id)) != null);
         result.putString("notice", label + "\n\n" + notice);
         result.putInt("estimate_minutes", estimate);
         result.putBoolean("charging", battery.charging);

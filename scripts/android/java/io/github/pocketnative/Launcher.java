@@ -776,11 +776,16 @@ public class Launcher extends Activity {
     }
 
     static boolean settle(Context context, File incoming, File games) throws IOException {
+        return settle(context, incoming, games, null);
+    }
+
+    static boolean settle(Context context, File incoming, File games, String previewJob) throws IOException {
         synchronized (GameLibrary.class) {
             File rom = new File(incoming, "game.3ds");
             String id = GameLibrary.titleId(rom);
-            if (GameLibrary.find(context, id) != null) return false;
-            File folder = new File(games, id);
+            File found = GameLibrary.find(context, id);
+            if (found != null && (previewJob != null || GameLibrary.previewOwner(context, found) == null)) return false;
+            File folder = found == null ? new File(games, id) : found;
             if (!folder.exists()) {
                 for (File volume : GameLibrary.volumes(context)) {
                     File previous = new File(new File(volume, "games"), id);
@@ -795,6 +800,7 @@ public class Launcher extends Activity {
             GameLibrary.checkCode(source);
             Files.createDirectories(folder.getParentFile().toPath());
             File code = GameLibrary.code(context, folder);
+            File marker = GameLibrary.previewMarker(context, folder);
             Files.createDirectories(code.getParentFile().toPath());
             File part = File.createTempFile(id, ".part", code.getParentFile());
             try {
@@ -802,12 +808,18 @@ public class Launcher extends Activity {
                 GameLibrary.checkCode(part);
                 if (!part.setReadOnly()) throw new IOException("Could not protect the game's code");
                 banner(rom, incoming);
+                if (previewJob != null) {
+                    try (FileOutputStream out = new FileOutputStream(marker)) {
+                        out.write(previewJob.getBytes(StandardCharsets.US_ASCII));
+                        out.getFD().sync();
+                    }
+                }
                 if (folder.exists()) {
                     if (!folder.isDirectory()) throw new IOException("The game's storage path is occupied");
                     // The existing data directory stays put. Keep the incoming build usable for retry.
-                    Files.deleteIfExists(code.toPath());
+                    if (found == null) Files.deleteIfExists(code.toPath());
                     repair(incoming, folder);
-                    if (!part.renameTo(code)) throw new IOException("Could not stage the game's code");
+                    Files.move(part.toPath(), code.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 } else {
                     if (!part.renameTo(code)) throw new IOException("Could not stage the game's code");
                     if (!incoming.renameTo(folder)) {
@@ -815,7 +827,30 @@ public class Launcher extends Activity {
                         throw new IOException("Could not move the build into the game library");
                     }
                 }
+                if (previewJob == null) Files.deleteIfExists(marker.toPath());
                 return true;
+            } finally {
+                part.delete();
+            }
+        }
+    }
+
+    static void completePreview(Context context, File folder, File source, String jobId) throws IOException {
+        synchronized (GameLibrary.class) {
+            File code = GameLibrary.code(context, folder);
+            File marker = GameLibrary.previewMarker(context, folder);
+            String owner = GameLibrary.previewOwner(context, folder);
+            if (owner == null && folder.equals(GameLibrary.find(context, folder.getName()))) return;
+            if (!jobId.equals(owner)) throw new IOException("The game's build changed");
+            GameLibrary.checkCode(source);
+            File part = File.createTempFile(folder.getName(), ".part", code.getParentFile());
+            try {
+                copy(new FileInputStream(source), part, "title.so", source.length(), null);
+                GameLibrary.checkCode(part);
+                if (!part.setReadOnly()) throw new IOException("Could not protect the game's code");
+                Files.move(part.toPath(), code.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+                Files.delete(marker.toPath());
             } finally {
                 part.delete();
             }

@@ -25,6 +25,7 @@ final class BuildJob {
     volatile File work;
     boolean decrypt = true;
     boolean overnight;
+    boolean split, partial;
     int step;
     String status = "queued";
     String message = "";
@@ -77,7 +78,12 @@ final class BuildJob {
     }
 
     void checkSpace(File volume) throws IOException {
+        checkSpace(volume, null);
+    }
+
+    void checkSpace(File volume, File publishedRom) throws IOException {
         long remaining = requiredBytes();
+        if (publishedRom != null) remaining = Math.max(0, remaining - publishedRom.length());
         if (work != null && work.isDirectory()) {
             try (Stream<Path> paths = Files.walk(work.toPath(), 3)) {
                 for (Path path : (Iterable<Path>) paths::iterator) {
@@ -101,6 +107,7 @@ final class BuildJob {
                 .put("job_id", jobId).put("source_title", sourceTitle).put("request", request)
                 .put("work", work == null ? "" : work.getPath()).put("updated_at", updatedAt)
                 .put("decrypt", decrypt).put("overnight", overnight).put("log", log.toString())
+                .put("split", split).put("partial", partial)
                 .put("step", step).put("status", status).put("message", message).put("titleId", titleId)
                 .put("elapsed", elapsedMs).put("compileMs", compileMs).put("doneWeight", doneWeight)
                 .put("totalWeight", totalWeight).put("done", done).put("total", total)
@@ -123,6 +130,8 @@ final class BuildJob {
         job.updatedAt = data.optLong("updated_at");
         job.decrypt = data.optBoolean("decrypt", true);
         job.overnight = data.optBoolean("overnight");
+        job.split = data.optBoolean("split");
+        job.partial = data.optBoolean("partial");
         job.appendLog(data.optString("log"));
         job.elapsedMs = data.optLong("elapsed");
         job.compileMs = data.optLong("compileMs");
@@ -153,6 +162,8 @@ final class BuildJob {
                 return false;
             }
         }
+        if (partial && GameLibrary.previewFolder(context, sourceTitle, jobId) == null &&
+                (step != INSTALL || GameLibrary.find(context, sourceTitle) == null)) return false;
         return step != COPY || romAvailable() || !BuildInput.sourceCardMissing(source);
     }
 

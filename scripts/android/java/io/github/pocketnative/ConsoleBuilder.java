@@ -279,7 +279,7 @@ public final class ConsoleBuilder extends Service {
             }
             job.chooseWork(this);
             volume = job.volume(this);
-            job.checkSpace(volume);
+            job.checkSpace(volume, job.partial ? previewRom(job) : null);
             job.status = "building";
             job.message = "";
             save(job);
@@ -291,34 +291,40 @@ public final class ConsoleBuilder extends Service {
                 advance(job, BuildJob.GENERATE);
             }
             if (job.step == BuildJob.GENERATE) {
-                job.checkSpace(volume);
-                Launcher.unpackProfiles(this);
-                if (!new File(job.work, "prepared.txt").isFile()) {
-                    List<String> args = new ArrayList<>(Arrays.asList("console-prepare", job.rom().getPath(),
-                            job.work.getPath(), "--kit", new File(getFilesDir(), "titles").getPath()));
-                    File keys = BuildInput.keys(this, job.source, volume);
-                    if (keys != null) args.addAll(Arrays.asList("--keys", keys.getPath()));
-                    command(job, args);
+                job.checkSpace(volume, job.partial ? previewRom(job) : null);
+                if (job.split && !job.partial) buildPreview(job, volume);
+                if (job.step == BuildJob.GENERATE) {
+                    if (!new File(job.work, "prepared.txt").isFile()) {
+                        prepare(job, volume, job.partial ? previewRom(job) : job.rom(), job.work, false);
+                    }
+                    advance(job, BuildJob.COMPILE);
                 }
-                advance(job, BuildJob.COMPILE);
             }
             if (job.step == BuildJob.COMPILE) {
-                job.checkSpace(volume);
+                job.checkSpace(volume, job.partial ? previewRom(job) : null);
                 updateCompileSlots(job, battery(this), power.getCurrentThermalStatus());
                 command(job, Arrays.asList("console-compile", job.work.getPath()));
                 advance(job, BuildJob.PACKAGE);
             }
             if (job.step == BuildJob.PACKAGE) {
-                command(job, Arrays.asList("console-finish", job.work.getPath()));
+                if (!job.partial) command(job, Arrays.asList("console-finish", job.work.getPath()));
                 advance(job, BuildJob.INSTALL);
             }
             if (job.step == BuildJob.INSTALL) {
                 synchronized (BuildQueue.class) {
                     checkRequested(job);
-                    if (GameLibrary.find(this, job.titleId) == null &&
-                            !Launcher.settle(this, new File(job.work, "output"), new File(volume, "games")) &&
-                            GameLibrary.find(this, job.titleId) == null) {
-                        throw new IOException("Could not add the built game to the library");
+                    if (job.partial) {
+                        File folder = previewRom(job).getParentFile();
+                        File built = new File(new File(job.work, "recomp"), job.sourceTitle + ".so");
+                        Launcher.completePreview(this, folder, built, job.jobId);
+                        job.partial = false;
+                    } else {
+                        File existing = GameLibrary.find(this, job.titleId);
+                        if ((existing == null || GameLibrary.previewOwner(this, existing) != null) &&
+                                !Launcher.settle(this, new File(job.work, "output"), new File(volume, "games")) &&
+                                GameLibrary.find(this, job.titleId) == null) {
+                            throw new IOException("Could not add the built game to the library");
+                        }
                     }
                     getContentResolver().notifyChange(GamesProvider.GAMES, null);
                     job.step = BuildJob.COMPLETE;
@@ -388,6 +394,55 @@ public final class ConsoleBuilder extends Service {
         save(job);
     }
 
+    private File previewRom(BuildJob job) throws IOException {
+        File folder = GameLibrary.previewFolder(this, job.sourceTitle, job.jobId);
+        if (folder == null && job.step == BuildJob.INSTALL) folder = GameLibrary.find(this, job.sourceTitle);
+        if (folder == null) throw new IOException("Put the build's storage card back in and resume");
+        return new File(folder, "game.3ds");
+    }
+
+    private void prepare(BuildJob job, File volume, File rom, File work, boolean preview)
+            throws IOException, InterruptedException {
+        Launcher.unpackProfiles(this);
+        String verb = preview ? "console-preview-prepare" : "console-prepare";
+        List<String> args = new ArrayList<>(Arrays.asList(verb, rom.getPath(), work.getPath(),
+                "--kit", new File(getFilesDir(), "titles").getPath()));
+        File keys = BuildInput.keys(this, job.source, volume);
+        if (keys != null) args.addAll(Arrays.asList("--keys", keys.getPath()));
+        command(job, args, preview);
+    }
+
+    private void buildPreview(BuildJob job, File volume) throws IOException, InterruptedException {
+        File existing = GameLibrary.find(this, job.sourceTitle);
+        if (existing != null) {
+            String owner = GameLibrary.previewOwner(this, existing);
+            if (owner == null) {
+                job.titleId = job.sourceTitle;
+                advance(job, BuildJob.INSTALL);
+            } else if (job.jobId.equals(owner)) {
+                job.partial = true;
+                save(job);
+            }
+            return;
+        }
+        File preview = new File(job.work, "preview");
+        Files.createDirectories(preview.toPath());
+        if (!new File(preview, "prepared.txt").isFile()) prepare(job, volume, job.rom(), preview, true);
+        command(job, Arrays.asList("console-compile", preview.getPath()), true);
+        command(job, Arrays.asList("console-preview-finish", preview.getPath()), true);
+        synchronized (BuildQueue.class) {
+            checkRequested(job);
+            if (!job.sourceTitle.equals(job.titleId)) throw new IOException("The selected game's title ID changed");
+            if (Launcher.settle(this, new File(preview, "output"), new File(volume, "games"), job.jobId)) {
+                job.partial = true;
+                save(job);
+                getContentResolver().notifyChange(GamesProvider.GAMES, null);
+            } else {
+                advance(job, BuildJob.INSTALL);
+            }
+        }
+    }
+
     private void updateCompileSlots(BuildJob job, Battery state, int thermalStatus) throws IOException {
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
         getSystemService(ActivityManager.class).getMemoryInfo(memory);
@@ -432,6 +487,10 @@ public final class ConsoleBuilder extends Service {
     }
 
     private void command(BuildJob job, List<String> args) throws IOException, InterruptedException {
+        command(job, args, false);
+    }
+
+    private void command(BuildJob job, List<String> args, boolean preview) throws IOException, InterruptedException {
         checkRequested(job);
         job.appendLog("\n[" + args.get(0) + "]\n");
         List<String> command = new ArrayList<>();
@@ -449,6 +508,7 @@ public final class ConsoleBuilder extends Service {
         environment.put("RECOMP_A64", "1");
         environment.put("RECOMP_JOBS", "1");
         environment.put("POCKET_NATIVE_BUILD_CACHE", new File(getCacheDir(), "compiled-code").getPath());
+        environment.put("POCKET_NATIVE_BUILD_PAUSE", job.pauseFile().getPath());
         environment.put("RAYON_NUM_THREADS", "1");
         environment.put("TMPDIR", job.work.getPath());
         Process child = process.start();
@@ -463,7 +523,7 @@ public final class ConsoleBuilder extends Service {
                 }
                 if (line.startsWith("ERROR\t")) failure = line.substring(6);
                 noSpace |= isOutOfSpace(line);
-                consume(job, line);
+                if (!preview || !line.startsWith("PROGRESS\t")) consume(job, line);
             }
             if (child.waitFor() != 0) throw new IOException(noSpace ? "No space left on device" : failure);
         } finally {
@@ -528,7 +588,12 @@ public final class ConsoleBuilder extends Service {
         }
         File recomp = new File(job.work, "recomp");
         File output = new File(job.work, "output");
-        for (File folder : Arrays.asList(new File(recomp, "hand"), new File(output, "sysdata"), recomp, output, job.work)) {
+        File preview = new File(job.work, "preview");
+        File previewCode = new File(preview, "recomp");
+        File previewOutput = new File(preview, "output");
+        for (File folder : Arrays.asList(new File(previewCode, "hand"), new File(previewOutput, "sysdata"),
+                previewCode, previewOutput, preview,
+                new File(recomp, "hand"), new File(output, "sysdata"), recomp, output, job.work)) {
             File[] files = folder.listFiles(File::isFile);
             if (files != null) for (File file : files) file.delete();
             folder.delete();
