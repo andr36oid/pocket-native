@@ -541,7 +541,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
         // L2 let go soon and without tilting swaps the screens
         let l2_tapped = !c_stick && held.contains(&L2) && !keys.contains(&L2) && !tilt_from.1 && tilt_from.0.elapsed() < Duration::from_millis(300);
         if hotkey && l1 || l2_tapped {
-            settings.swapped = !settings.swapped;
+            swap_screens(&mut settings, &mut game, &game_path);
         }
         if layout_chord_pressed(&keys, &held) {
             settings.layout = next_screen_layout(settings.layout, settings.swapped);
@@ -885,6 +885,14 @@ fn layout_chord_pressed(keys: &HashSet<u16>, held: &HashSet<u16>) -> bool {
     chord(keys) && !chord(held)
 }
 
+/// Swaps which screen is big and keeps it as the game's own at once, like the layout button combination: a
+/// game played on the bottom screen starts that way next time even when Android ended it in the background.
+fn swap_screens(settings: &mut Settings, game: &mut GameSettings, game_path: &std::path::Path) {
+    settings.swapped = !settings.swapped;
+    (game.layout, game.swapped) = (Some(settings.layout), Some(settings.swapped));
+    settings::save(game_path, game);
+}
+
 fn next_screen_layout(layout: Layout, swapped: bool) -> Layout {
     match (layout, swapped) {
         (Layout::TopOnly, false) => Layout::SideBySide,
@@ -915,4 +923,31 @@ fn launcher_layout(choice: &str) -> Option<(Layout, bool)> {
         "original" => (Layout::Original, false),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod swap_tests {
+    use super::*;
+
+    #[test]
+    fn a_swap_stays_with_the_game_at_once() {
+        // a game played on the bottom screen: the swap is the game's own right away, not only when the game
+        // ends normally (Android may end it in the background after HOME)
+        let dir = std::env::temp_dir().join(format!("pn-swap-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("game.toml");
+        let mut settings = Settings::default();
+        let mut game = GameSettings::default();
+        swap_screens(&mut settings, &mut game, &path);
+        assert!(settings.swapped);
+        assert_eq!(game.swapped, Some(true));
+        let saved: GameSettings = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.swapped, Some(true));
+        swap_screens(&mut settings, &mut game, &path);
+        assert!(!settings.swapped);
+        let saved: GameSettings = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.swapped, Some(false));
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+    }
 }
