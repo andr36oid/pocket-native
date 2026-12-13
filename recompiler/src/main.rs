@@ -25,6 +25,7 @@ usage, 3dsrecomp analyze <rom>
        3dsrecomp shaders <rom> [<dir> [precache [<title list> [<other titles' lists>...]]]]
        3dsrecomp learn <rom> <a run's shaders.txt> <title list>
        3dsrecomp decrypt <.cia, .cci or .3ds> <out.3ds> [--keys <aes_keys.txt> | --bios <dir>]
+       3dsrecomp homebrew <.3dsx> <out.cxi>
        3dsrecomp kit <rom> <out> [--kit <dir>] [--work <dir>] [--keys <aes_keys.txt>] [--precache] [--game-only] [--prepare | --finish]
        3dsrecomp console-prepare <rom> <work> [--kit <titles dir>] [--keys <aes_keys.txt> | --bios <dir>]
        3dsrecomp console-compile <work>
@@ -112,6 +113,17 @@ fn main() {
         ["shaders", rom, dir] => shaders(rom, Some(Path::new(dir)), None),
         ["shaders", rom, dir, "precache", ref lists @ ..] => shaders(rom, Some(Path::new(dir)), Some(lists.iter().map(Path::new).collect())),
         ["learn", rom, recorded, list] => learn(rom, Path::new(recorded), Path::new(list)),
+        // andr36oid 2026-12-13: a homebrew .3dsx as a CXI the build and the player take like any title
+        ["homebrew", game, out] => {
+            let done = std::fs::read(game)
+                .map_err(|error| error.to_string())
+                .and_then(|file| zakuro_fs::homebrew::to_cxi(&file).map_err(|error| error.to_string()))
+                .and_then(|cxi| std::fs::write(out, cxi).map_err(|error| error.to_string()));
+            if let Err(error) = done {
+                eprintln!("{error}");
+                exit(1);
+            }
+        }
         ["decrypt", game, out] => {
             let keys = decrypt::load_key_sources(options.keys.as_deref(), options.bios.as_deref());
             if let Err(error) = keys.and_then(|keys| decrypt::decrypt(Path::new(game), Path::new(out), keys.as_ref())) {

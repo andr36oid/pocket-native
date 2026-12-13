@@ -2722,6 +2722,7 @@ dependencies = [
  "ruzstd",
  "sha2",
  "zakuro-cpu",
+ "zakuro-fs",
 ]
 
 [[package]]

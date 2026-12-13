@@ -4,6 +4,7 @@
 
 pub mod cia;
 pub mod exefs;
+pub mod homebrew;
 pub mod lz77;
 pub mod ncch;
 pub mod ncsd;

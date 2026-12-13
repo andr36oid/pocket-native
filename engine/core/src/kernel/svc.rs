@@ -1045,19 +1045,17 @@ fn get_system_info(system: &mut System) {
     let kind = system.cpu.regs[1];
     let param = system.cpu.regs[2];
     let value: u64 = match (kind, param) {
-        // memory usage of each FCRAM region.
-        (0, 0) => system
-            .memory
-            .phys
-            .region_used(crate::memory::MemoryRegion::Application) as u64,
-        (0, 1) => system
-            .memory
-            .phys
-            .region_used(crate::memory::MemoryRegion::System) as u64,
-        (0, 2) => system
-            .memory
-            .phys
-            .region_used(crate::memory::MemoryRegion::Base) as u64,
+        // memory usage of each FCRAM region, numbered as Horizon does: 0 all, 1 application, 2 system, 3 base
+        (0, 0..=3) => {
+            use crate::memory::MemoryRegion::{Application, Base, System as SystemRegion};
+            let used = |region| system.memory.phys.region_used(region) as u64;
+            match param {
+                1 => used(Application),
+                2 => used(SystemRegion),
+                3 => used(Base),
+                _ => used(Application) + used(SystemRegion) + used(Base),
+            }
+        }
         (2, 0) => system.kernel.live_thread_count() as u64,
         // kernel version.
         (26, _) => 0,
@@ -1219,6 +1217,26 @@ pub const THREAD_EXIT_ADDRESS: VAddr = THREAD_EXIT_MAGIC;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// memory used per region, numbered as Horizon and libctru do: 0 all, 1 application, 2 system, 3 base
+    /// (andr36oid 2026-12-13: homebrew asked for application memory, got the system region's, and allocated
+    /// more than there was)
+    #[test]
+    fn memory_used_by_region_is_numbered_as_on_the_console() {
+        let mut system = System::new(crate::Config::default());
+        system.memory.phys.allocate(crate::memory::MemoryRegion::Application, 0x30_0000).unwrap();
+        system.memory.phys.allocate(crate::memory::MemoryRegion::Base, 0x2000).unwrap();
+        let mut used = |region: u32| {
+            system.cpu.regs[1] = 0;
+            system.cpu.regs[2] = region;
+            dispatch(&mut system, 0x2A);
+            system.cpu.regs[1]
+        };
+        let (app, sys, base, all) = (used(1), used(2), used(3), used(0));
+        assert_eq!(app, 0x30_0000);
+        assert!(base >= 0x2000);
+        assert_eq!(all, app + sys + base);
+    }
 
     /// a game's first linear block starts the linear heap, as on the console, though heap came first:
     /// heap from the top of the region, linear from the bottom (andr36oid 2026-12-13, cheat addresses)
