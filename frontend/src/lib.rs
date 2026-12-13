@@ -608,7 +608,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
         // SELECT waits for a combination before the game sees it (SELECT + R2, FN + SELECT, SELECT + START);
         // left alone when SELECT is mapped to another button
         let select_combination = keys.contains(&R2) || hotkey || (osh_pb && keys.contains(&START));
-        let select_passed = select_gate.pass(keys.contains(&SELECT), select_combination);
+        let select_passed = select_gate.pass(keys.contains(&SELECT), select_combination, Instant::now());
         if !hotkey && keys.contains(&SELECT) == buttons.contains(PadState::SELECT) {
             buttons.set(PadState::SELECT, select_passed);
         }

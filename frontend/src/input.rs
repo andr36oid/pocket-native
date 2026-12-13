@@ -891,28 +891,29 @@ mod tests {
 /// Fast forward while SELECT and R2 are held, the same in every player (andr36oid, 2026-12-13). Not
 /// with the hotkey held, which has its own SELECT combination.
 /// SELECT on its way to the game (andr36oid 2026-12-13). SELECT starts button combinations (SELECT + R2 fast
-/// forward), and the pad's buttons arrive one after another, so the game would see SELECT alone on the frames
-/// before the second button: in Super Mario 3D Land that pauses. SELECT waits a few frames; held alone it goes
-/// through, a quick tap goes through after it is let go, and once part of a combination it stays out until let go.
+/// forward), and the pad's buttons arrive one after another, so the game would see SELECT alone before the second
+/// button: in Super Mario 3D Land that pauses. SELECT waits a moment; held alone it goes through, a quick tap goes
+/// through after it is let go, and once part of a combination it stays out until let go. The wait is time, not
+/// frames: a game running behind runs frames back to back.
 #[derive(Default)]
 pub struct SelectGate {
-    held: Option<u32>,
+    since: Option<std::time::Instant>,
     used: bool,
     tap: u8,
 }
 
 impl SelectGate {
-    /// Frames SELECT waits for a second button.
-    const WAIT: u32 = 6;
+    /// How long SELECT waits for a second button.
+    pub const WAIT: std::time::Duration = std::time::Duration::from_millis(120);
     /// Frames a quick tap is given to the game after it is let go.
     const TAP: u8 = 4;
 
     /// Whether the game sees SELECT this frame. `combination`: a button that makes a combination with SELECT is
     /// held too.
-    pub fn pass(&mut self, select: bool, combination: bool) -> bool {
+    pub fn pass(&mut self, select: bool, combination: bool, now: std::time::Instant) -> bool {
         if !select {
-            if let Some(frames) = self.held.take() {
-                if !std::mem::replace(&mut self.used, false) && frames < Self::WAIT {
+            if let Some(since) = self.since.take() {
+                if !std::mem::replace(&mut self.used, false) && now.duration_since(since) < Self::WAIT {
                     self.tap = Self::TAP;
                 }
             }
@@ -924,9 +925,8 @@ impl SelectGate {
         }
         self.tap = 0;
         self.used |= combination;
-        let frames = self.held.map_or(0, |n| n.saturating_add(1));
-        self.held = Some(frames);
-        !self.used && frames >= Self::WAIT
+        let since = *self.since.get_or_insert(now);
+        !self.used && now.duration_since(since) >= Self::WAIT
     }
 }
 
@@ -953,42 +953,53 @@ mod fast_forward_tests {
 #[cfg(test)]
 mod select_gate_tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
-    fn run(gate: &mut SelectGate, frames: &[(bool, bool)]) -> Vec<bool> {
-        frames.iter().map(|&(select, combo)| gate.pass(select, combo)).collect()
+    /// Frames as (milliseconds since the start, SELECT held, a combination button held).
+    fn run(gate: &mut SelectGate, frames: &[(u64, bool, bool)]) -> Vec<bool> {
+        let start = Instant::now();
+        frames.iter().map(|&(ms, select, combo)| gate.pass(select, combo, start + Duration::from_millis(ms))).collect()
     }
 
-    // SELECT + R2 is fast forward: the game must not see SELECT on the frames before R2 joins (andr36oid 2026-12-13,
-    // Super Mario 3D Land paused instead)
     #[test]
     fn select_held_alone_reaches_the_game_after_a_moment() {
         let mut g = SelectGate::default();
-        let seen = run(&mut g, &[(true, false); 8]);
-        assert_eq!(seen, vec![false, false, false, false, false, false, true, true]);
+        let frames: Vec<_> = (0..10).map(|f| (f * 17, true, false)).collect();
+        let seen = run(&mut g, &frames);
+        assert_eq!(seen, vec![false, false, false, false, false, false, false, false, true, true]);
+    }
+
+    // Super Mario 3D Land paused on the Ultra: frames ran back to back, six of them before R2 joined 50 ms later
+    #[test]
+    fn frames_back_to_back_still_wait_for_the_time() {
+        let mut g = SelectGate::default();
+        let mut frames: Vec<_> = (0..12).map(|f| (f * 4, true, false)).collect();
+        frames.extend((0..10).map(|f| (50 + f * 4, true, true)));
+        assert!(run(&mut g, &frames).iter().all(|&p| !p));
     }
 
     #[test]
     fn select_in_a_combination_never_reaches_the_game() {
         let mut g = SelectGate::default();
-        let mut frames = vec![(true, false), (true, false), (true, true), (true, true)];
-        frames.extend([(true, false); 10]); // R2 let go first, SELECT still held
-        frames.extend([(false, false); 6]);
+        let mut frames = vec![(0, true, false), (17, true, false), (34, true, true), (51, true, true)];
+        frames.extend((0..20).map(|f| (68 + f * 17, true, false))); // R2 let go first, SELECT still held
+        frames.extend((0..6).map(|f| (500 + f * 17, false, false)));
         assert!(run(&mut g, &frames).iter().all(|&p| !p));
     }
 
     #[test]
     fn a_quick_tap_still_reaches_the_game() {
         let mut g = SelectGate::default();
-        let seen = run(&mut g, &[(true, false), (true, false), (false, false), (false, false), (false, false), (false, false), (false, false), (false, false)]);
-        assert_eq!(seen, vec![false, false, true, true, true, true, false, false]);
+        let frames: Vec<_> = [(0, true), (17, true), (34, false), (51, false), (68, false), (85, false), (102, false), (119, false)]
+            .iter().map(|&(ms, s)| (ms, s, false)).collect();
+        assert_eq!(run(&mut g, &frames), vec![false, false, true, true, true, true, false, false]);
     }
 
     #[test]
     fn a_long_press_ends_when_let_go() {
         let mut g = SelectGate::default();
-        let mut frames = vec![(true, false); 10];
-        frames.extend([(false, false); 3]);
-        let seen = run(&mut g, &frames);
-        assert_eq!(&seen[10..], &[false, false, false]);
+        let mut frames: Vec<_> = (0..12).map(|f| (f * 17, true, false)).collect();
+        frames.extend((0..3).map(|f| (204 + f * 17, false, false)));
+        assert_eq!(&run(&mut g, &frames)[12..], &[false, false, false]);
     }
 }
