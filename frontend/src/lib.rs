@@ -219,7 +219,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
     let title_id = system.title.as_ref().map_or(0, |title| title.program_id());
     let title = if profile.name.is_empty() { format!("{title_id:016X}") } else { profile.name.clone() };
     // the cheats chosen in Yasaburo's game options, in Azahar's own file (andr36oid 2026-12-13)
-    let cheats = cheat_file(title_id).and_then(|path| load_cheats(&path));
+    let mut cheats = cheat_file(title_id).and_then(|path| load_cheats(&path));
     log::info!("Pocket Native {}, {title}, {} options", env!("CARGO_PKG_VERSION"), profile.options.len());
     let base_drops = std::env::var("ZAKURO_DROP_DRAWS").unwrap_or_default();
     apply_options(&mut system, &game, &profile, &base_drops);
@@ -664,11 +664,18 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
             }
         }
         frame_number += 1;
-        if let Some(cheats) = &cheats {
+        if let Some(cheats) = cheats.as_mut() {
             cheats.run_all(&mut system.memory, buttons.bits());
         }
 
-        match system.run_frame() {
+        let outcome = system.run_frame();
+        // what the cheats did, a few times early on, for the game's log
+        if let Some(cheats) = cheats.as_ref().filter(|_| frame_number % 600 == 0 && frame_number <= 3000) {
+            let s = &cheats.stats;
+            log::info!("cheats: {} writes, {} to memory that is not there, first {:08X?} now {:08X?}",
+                s.writes, s.missed, s.first, cheats.first_now(&mut system.memory));
+        }
+        match outcome {
             FrameOutcome::Completed => {}
             outcome => {
                 log::info!("the title stopped, {outcome:?}");

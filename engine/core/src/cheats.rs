@@ -66,8 +66,34 @@ fn read8(m: &mut dyn CheatMemory, a: u32) -> u32 {
     if m.read(a, &mut b) { b[0] as u32 } else { 0 }
 }
 
+/// What the cheats did, for the game's log: writes that landed, writes to memory that is not there, and the
+/// first written address with what it held before.
+#[derive(Default, Debug, Clone)]
+pub struct Stats {
+    pub writes: u64,
+    pub missed: u64,
+    pub first: Option<(u32, u32)>,
+}
+
 /// Runs one cheat once. `keys` are the buttons held, in the 3DS HID bits (A = 1, B = 2, SELECT = 4, ...).
 pub fn run(cheat: &Cheat, memory: &mut dyn CheatMemory, keys: u32) {
+    run_counted(cheat, memory, keys, &mut Stats::default());
+}
+
+fn put(memory: &mut dyn CheatMemory, stats: &mut Stats, addr: u32, data: &[u8]) {
+    if stats.first.is_none() {
+        let before = read32(memory, addr);
+        stats.first = Some((addr, before));
+    }
+    if memory.write(addr, data) {
+        stats.writes += 1;
+    } else {
+        stats.missed += 1;
+    }
+}
+
+/// run, counting into stats.
+pub fn run_counted(cheat: &Cheat, memory: &mut dyn CheatMemory, keys: u32, stats: &mut Stats) {
     let (mut offset, mut reg) = (0u32, 0u32);
     let mut skip = 0u32; // conditions that failed and are still open
     let (mut loop_start, mut loop_count, mut looping) = (0usize, 0u32, false);
@@ -100,13 +126,13 @@ pub fn run(cheat: &Cheat, memory: &mut dyn CheatMemory, keys: u32) {
         }
         match kind {
             0x0 => {
-                memory.write(addr, &b.to_le_bytes());
+                put(memory, stats, addr, &b.to_le_bytes());
             }
             0x1 => {
-                memory.write(addr, &(b as u16).to_le_bytes());
+                put(memory, stats, addr, &(b as u16).to_le_bytes());
             }
             0x2 => {
-                memory.write(addr, &[b as u8]);
+                put(memory, stats, addr, &[b as u8]);
             }
             0x3..=0x6 => {
                 let m = read32(memory, addr);
@@ -153,7 +179,7 @@ pub fn run(cheat: &Cheat, memory: &mut dyn CheatMemory, keys: u32) {
                     data.extend_from_slice(&word.to_le_bytes());
                 }
                 data.truncate(count);
-                memory.write(addr, &data);
+                put(memory, stats, addr, &data);
                 i += (words + 1) / 2;
             }
             0xD => match sub {
@@ -175,15 +201,15 @@ pub fn run(cheat: &Cheat, memory: &mut dyn CheatMemory, keys: u32) {
                 0xD4 => reg = reg.wrapping_add(b),
                 0xD5 => reg = b,
                 0xD6 => {
-                    memory.write(b.wrapping_add(offset), &reg.to_le_bytes());
+                    put(memory, stats, b.wrapping_add(offset), &reg.to_le_bytes());
                     offset = offset.wrapping_add(4);
                 }
                 0xD7 => {
-                    memory.write(b.wrapping_add(offset), &(reg as u16).to_le_bytes());
+                    put(memory, stats, b.wrapping_add(offset), &(reg as u16).to_le_bytes());
                     offset = offset.wrapping_add(2);
                 }
                 0xD8 => {
-                    memory.write(b.wrapping_add(offset), &[reg as u8]);
+                    put(memory, stats, b.wrapping_add(offset), &[reg as u8]);
                     offset = offset.wrapping_add(1);
                 }
                 0xD9 => reg = read32(memory, b.wrapping_add(offset)),
@@ -206,21 +232,27 @@ pub fn run(cheat: &Cheat, memory: &mut dyn CheatMemory, keys: u32) {
 /// The enabled cheats of a file, ready to run each frame.
 pub struct Cheats {
     enabled: Vec<Cheat>,
+    pub stats: Stats,
 }
 
 impl Cheats {
     pub fn from_text(text: &str) -> Cheats {
-        Cheats { enabled: parse(text).into_iter().filter(|c| c.enabled).collect() }
+        Cheats { enabled: parse(text).into_iter().filter(|c| c.enabled).collect(), stats: Stats::default() }
     }
 
     pub fn count(&self) -> usize {
         self.enabled.len()
     }
 
-    pub fn run_all(&self, memory: &mut dyn CheatMemory, keys: u32) {
+    pub fn run_all(&mut self, memory: &mut dyn CheatMemory, keys: u32) {
         for c in &self.enabled {
-            run(c, memory, keys);
+            run_counted(c, memory, keys, &mut self.stats);
         }
+    }
+
+    /// The first written address and what it holds now, for the log.
+    pub fn first_now(&self, memory: &mut dyn CheatMemory) -> Option<(u32, u32)> {
+        self.stats.first.map(|(addr, _)| (addr, read32(memory, addr)))
     }
 }
 
@@ -308,8 +340,24 @@ mod tests {
     }
 
     #[test]
+    fn stats_count_landed_and_missed_writes() {
+        struct Half(FakeMemory);
+        impl CheatMemory for Half {
+            fn read(&mut self, addr: u32, out: &mut [u8]) -> bool { self.0.read(addr, out) }
+            fn write(&mut self, addr: u32, data: &[u8]) -> bool { addr < 0x500000 && self.0.write(addr, data) }
+        }
+        let mut cheats = Cheats::from_text("[two]\n*citra_enabled\n00400000 00000007\n00600000 00000001\n");
+        let mut m = Half(FakeMemory::default());
+        m.0.write(0x400000, &3u32.to_le_bytes());
+        cheats.run_all(&mut m, 0);
+        assert_eq!((cheats.stats.writes, cheats.stats.missed), (1, 1));
+        assert_eq!(cheats.stats.first, Some((0x400000, 3)));
+        assert_eq!(cheats.first_now(&mut m), Some((0x400000, 7)));
+    }
+
+    #[test]
     fn only_enabled_cheats_run() {
-        let cheats = Cheats::from_text("[off]\n00700000 00000001\n\n[on]\n*citra_enabled\n00700004 00000002\n");
+        let mut cheats = Cheats::from_text("[off]\n00700000 00000001\n\n[on]\n*citra_enabled\n00700004 00000002\n");
         assert_eq!(cheats.count(), 1);
         let mut m = FakeMemory::default();
         cheats.run_all(&mut m, 0);
