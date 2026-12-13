@@ -53,7 +53,7 @@ final class GameLibrary {
     static String previewOwner(Context context, File folder) {
         if (folder == null) return null;
         try {
-            return Files.readString(previewMarker(context, folder).toPath());
+            return new String(Files.readAllBytes(previewMarker(context, folder).toPath()), java.nio.charset.StandardCharsets.UTF_8);
         } catch (IOException missing) {
             return null;
         }

@@ -63,7 +63,7 @@ final class NearbyBuilds {
         String title = id;
         if (nameFile != null && nameFile.length() <= fileLimit("name.txt")) {
             try {
-                String name = Files.readString(nameFile.toPath()).replaceAll("\\p{Cntrl}", " ").trim();
+                String name = new String(Files.readAllBytes(nameFile.toPath()), java.nio.charset.StandardCharsets.UTF_8).replaceAll("\\p{Cntrl}", " ").trim();
                 if (!name.isEmpty()) title = name.substring(0, Math.min(120, name.length()));
             } catch (IOException ignored) {
                 // The build's title ID is enough to identify an offer.

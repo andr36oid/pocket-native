@@ -10,6 +10,24 @@ work=$(mktemp -d "$scratch/pocket-native-tests.XXXXXX")
 mkdir "$work/classes"
 export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djava.io.tmpdir=$work"
 mapfile -t sources < <(find "$android/java" -name '*.java')
+# andr36oid 2026-12-13: the consoles run Android 11, so the app may use only what Android 11's java.* and
+# android.* have (Files.readString crashed the game provider). Compiled against that android.jar as the boot
+# class path; ANDROID11_JAR names it, the andr36oid tree's copy by default.
+android11="${ANDROID11_JAR:-/andr36oid/src/prebuilts/sdk/30/public/android.jar}"
+if [[ -f $android11 ]]; then
+    mkdir -p "$work/android11" "$work/lambda/java/lang/invoke" "$work/lambda-classes"
+    # Android turns lambdas into classes when it builds; javac needs the JVM's factory, which the stubs lack
+    cat > "$work/lambda/java/lang/invoke/LambdaMetafactory.java" <<'STUB'
+package java.lang.invoke;
+public final class LambdaMetafactory {
+    public static CallSite metafactory(MethodHandles.Lookup c, String n, MethodType t, MethodType s, MethodHandle i, MethodType d) { return null; }
+    public static CallSite altMetafactory(MethodHandles.Lookup c, String n, MethodType t, Object... a) { return null; }
+}
+STUB
+    javac -source 8 -target 8 -Xlint:-options -bootclasspath "$android11" -d "$work/lambda-classes" "$work/lambda/java/lang/invoke/LambdaMetafactory.java"
+    javac -source 8 -target 8 -Xlint:-options -bootclasspath "$android11:$work/lambda-classes" -d "$work/android11" "${sources[@]}"
+    printf '%s\n' 'Compiles against Android 11.'
+fi
 javac --release 11 -cp "$jar" -d "$work/classes" "${sources[@]}" \
     "$android/tests/BuildQueueTest.java" "$android/tests/ConsoleBuilderTest.java" "$android/tests/TruncationProof.java" "$android/tests/BuildTimingTest.java" "$android/tests/BuildSpaceTest.java" "$android/tests/SaveImportTest.java"
 for test in BuildQueueTest ConsoleBuilderTest BuildTimingTest BuildSpaceTest SaveImportTest; do
