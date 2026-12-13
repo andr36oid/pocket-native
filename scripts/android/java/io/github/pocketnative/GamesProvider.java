@@ -78,6 +78,8 @@ public final class GamesProvider extends ContentProvider {
     @Override public Bundle call(String method, String arg, Bundle extras) {
         requireCaller("pause".equals(method) || "resume".equals(method) ||
                 "cancel".equals(method) || "refresh".equals(method));
+        if (("export_build".equals(method) || "import_build".equals(method)) &&
+                !NearbyBuilds.platformSigned(getContext(), getCallingPackage())) throw new SecurityException();
         long caller = Binder.clearCallingIdentity();
         Context context = getContext();
         Bundle result = new Bundle();
@@ -105,6 +107,12 @@ public final class GamesProvider extends ContentProvider {
                     break;
                 case "failure_report":
                     result.putString("report_text", failureReport(context, BuildQueue.failedJob(context, arg)));
+                    break;
+                case "export_build":
+                    NearbyBuilds.offer(context, title(arg), result);
+                    break;
+                case "import_build":
+                    NearbyBuilds.receive(context, title(arg), extras);
                     break;
                 default:
                     throw new IllegalArgumentException("Unknown build request");
@@ -173,6 +181,7 @@ public final class GamesProvider extends ContentProvider {
         result.putBoolean("overnight_supported", true);
         result.putBoolean("failure_report_supported", true);
         result.putBoolean("split_supported", true);
+        result.putBoolean("nearby_build_supported", true);
         result.putBoolean("partial_build", GameLibrary.previewOwner(context, GameLibrary.find(context, id)) != null);
         result.putString("notice", label + "\n\n" + notice);
         result.putInt("estimate_minutes", estimate);

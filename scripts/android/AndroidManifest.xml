@@ -19,6 +19,7 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <queries>
         <package android:name="org.andr36oid.remotecontrol" />
+        <package android:name="org.andr36oid.yasaburo" />
     </queries>
     <application
         android:label="@LABEL@"
@@ -73,5 +74,10 @@
             android:authorities="@PACKAGE@.games"
             android:exported="true"
             android:grantUriPermissions="false" />
+        <provider
+            android:name="io.github.pocketnative.NearbyFilesProvider"
+            android:authorities="@PACKAGE@.nearby"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

@@ -817,7 +817,7 @@ public class Launcher extends Activity {
                 if (folder.exists()) {
                     if (!folder.isDirectory()) throw new IOException("The game's storage path is occupied");
                     // The existing data directory stays put. Keep the incoming build usable for retry.
-                    if (found == null) Files.deleteIfExists(code.toPath());
+                    Files.deleteIfExists(code.toPath());
                     repair(incoming, folder);
                     Files.move(part.toPath(), code.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 } else {
