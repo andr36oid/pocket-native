@@ -218,6 +218,8 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
 
     let title_id = system.title.as_ref().map_or(0, |title| title.program_id());
     let title = if profile.name.is_empty() { format!("{title_id:016X}") } else { profile.name.clone() };
+    // the cheats chosen in Yasaburo's game options, in Azahar's own file (andr36oid 2026-12-13)
+    let cheats = cheat_file(title_id).and_then(|path| load_cheats(&path));
     log::info!("Pocket Native {}, {title}, {} options", env!("CARGO_PKG_VERSION"), profile.options.len());
     let base_drops = std::env::var("ZAKURO_DROP_DRAWS").unwrap_or_default();
     apply_options(&mut system, &game, &profile, &base_drops);
@@ -654,6 +656,9 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
             }
         }
         frame_number += 1;
+        if let Some(cheats) = &cheats {
+            cheats.run_all(&mut system.memory, buttons.bits());
+        }
 
         match system.run_frame() {
             FrameOutcome::Completed => {}
@@ -885,6 +890,32 @@ fn layout_chord_pressed(keys: &HashSet<u16>, held: &HashSet<u16>) -> bool {
     chord(keys) && !chord(held)
 }
 
+/// Where Yasaburo writes the cheats chosen for a game: Azahar's own file, so both players share the choice.
+/// ZAKURO_CHEATS names another file.
+fn cheat_file(title_id: u64) -> Option<PathBuf> {
+    if title_id == 0 {
+        return None;
+    }
+    if let Ok(path) = std::env::var("ZAKURO_CHEATS") {
+        return Some(PathBuf::from(path));
+    }
+    Some(PathBuf::from(format!("/storage/emulated/0/RetroArch/saves/Azahar/cheats/{title_id:016X}.txt")))
+}
+
+/// The enabled cheats of a file, None when there are none.
+fn load_cheats(path: &std::path::Path) -> Option<zakuro_core::cheats::Cheats> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > 1 << 20 {
+        return None;
+    }
+    let cheats = zakuro_core::cheats::Cheats::from_text(&std::fs::read_to_string(path).ok()?);
+    if cheats.count() == 0 {
+        return None;
+    }
+    log::info!("{} cheats on from {}", cheats.count(), path.display());
+    Some(cheats)
+}
+
 /// Swaps which screen is big and keeps it as the game's own at once, like the layout button combination: a
 /// game played on the bottom screen starts that way next time even when Android ended it in the background.
 fn swap_screens(settings: &mut Settings, game: &mut GameSettings, game_path: &std::path::Path) {
@@ -928,6 +959,22 @@ fn launcher_layout(choice: &str) -> Option<(Layout, bool)> {
 #[cfg(test)]
 mod swap_tests {
     use super::*;
+
+    #[test]
+    fn the_cheats_chosen_for_azahar_run_here_too() {
+        assert_eq!(cheat_file(0), None);
+        assert_eq!(cheat_file(0x0004000000054000).unwrap().to_string_lossy(),
+            "/storage/emulated/0/RetroArch/saves/Azahar/cheats/0004000000054000.txt");
+        let dir = std::env::temp_dir().join(format!("pn-cheats-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("0004000000054000.txt");
+        std::fs::write(&file, "[off]\n00100000 00000001\n\n[on]\n*citra_enabled\n00100004 00000002\n").unwrap();
+        assert_eq!(load_cheats(&file).map(|c| c.count()), Some(1));
+        std::fs::write(&file, "[off]\n00100000 00000001\n").unwrap();
+        assert!(load_cheats(&file).is_none(), "none enabled: nothing to run");
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+    }
 
     #[test]
     fn a_swap_stays_with_the_game_at_once() {
