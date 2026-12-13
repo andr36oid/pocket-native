@@ -277,6 +277,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
     // when the stick or the d-pad last moved the cursor
     let mut cursor_moved: Option<Instant> = None;
     let mut held = HashSet::new();
+    let mut select_gate = input::SelectGate::default();
     // when L2 went down, and whether the stick tilted the console since
     let mut tilt_from = (Instant::now(), false);
     let fixed_skip: Option<u32> = std::env::var("ZAKURO_FRAMESKIP").ok().and_then(|value| value.parse().ok());
@@ -603,6 +604,13 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
             if cursor != was {
                 cursor_moved = Some(Instant::now());
             }
+        }
+        // SELECT waits for a combination before the game sees it (SELECT + R2, FN + SELECT, SELECT + START);
+        // left alone when SELECT is mapped to another button
+        let select_combination = keys.contains(&R2) || hotkey || (osh_pb && keys.contains(&START));
+        let select_passed = select_gate.pass(keys.contains(&SELECT), select_combination);
+        if !hotkey && keys.contains(&SELECT) == buttons.contains(PadState::SELECT) {
+            buttons.set(PadState::SELECT, select_passed);
         }
         if fast {
             buttons.set(PadState::SELECT, false);
