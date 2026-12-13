@@ -44,7 +44,7 @@ final class BuildInput {
             if (!title.equals(title(file, extension))) throw new IOException("The selected game's title ID changed");
             long bytes = file.size();
             if (bytes <= 0 || (size > 0 && size != bytes)) throw new IOException("The original game's size changed");
-            BuildJob job = BuildJob.create(uri, name, extension, bytes, title);
+            BuildJob job = BuildJob.create(uri, name, extension, bytes, title, BuildTiming.minutes(context, title, bytes));
             job.decrypt = ".cia".equals(extension) || GameLibrary.cartridgeEncrypted(file);
             return job;
         }

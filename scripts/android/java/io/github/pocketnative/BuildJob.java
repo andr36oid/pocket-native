@@ -49,7 +49,12 @@ final class BuildJob {
     }
 
     static BuildJob create(Uri uri, String name, String extension, long bytes, String id) {
-        return new BuildJob(uri, name, extension, bytes, BuildTiming.minutes(id, bytes),
+        return create(uri, name, extension, bytes, id, BuildTiming.minutes(id, bytes));
+    }
+
+    /** With an estimate learned on this console (BuildTiming). */
+    static BuildJob create(Uri uri, String name, String extension, long bytes, String id, int estimate) {
+        return new BuildJob(uri, name, extension, bytes, estimate,
                 UUID.randomUUID().toString(), id, null);
     }
 
@@ -68,13 +73,30 @@ final class BuildJob {
     }
 
     long requiredBytes() throws IOException {
-        long romBytes = Math.max(0, size);
+        return required(size, decrypt);
+    }
+
+    /** The space a build of this ROM needs: the ROM (twice when it is decrypted) and work space. */
+    static long required(long romSize, boolean decrypt) throws IOException {
+        long romBytes = Math.max(0, romSize);
         try {
             long copies = Math.multiplyExact(romBytes, decrypt ? 2L : 1L);
             return Math.addExact(copies, Math.max(1L << 30, romBytes / 2));
         } catch (ArithmeticException tooLarge) {
             throw new IOException("The game is too large to build on this console");
         }
+    }
+
+    /** Whether a build fits on one of the volumes (their free bytes); no volume known does not block. */
+    static boolean fits(long required, long[] usable) {
+        if (usable.length == 0) return true;
+        for (long u : usable) if (u >= required) return true;
+        return false;
+    }
+
+    /** "1.3" (GB, one decimal) for the notice. */
+    static String gigabytes(long bytes) {
+        return String.format(java.util.Locale.ROOT, "%.1f", bytes / (double) (1L << 30));
     }
 
     void checkSpace(File volume) throws IOException {

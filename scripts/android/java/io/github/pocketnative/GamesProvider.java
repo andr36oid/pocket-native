@@ -158,13 +158,34 @@ public final class GamesProvider extends ContentProvider {
     }
 
     private static void describe(Context context, String id, Bundle extras, Bundle result) {
-        int estimate = BuildTiming.minutes(id, extras == null ? 0 : extras.getLong("rom_size"));
+        int estimate = BuildTiming.minutes(context, id, extras == null ? 0 : extras.getLong("rom_size"));
         ConsoleBuilder.Battery battery = ConsoleBuilder.battery(context);
         boolean memory = ConsoleBuilder.hasEnoughMemory(context);
         boolean tools = ConsoleBuilder.available();
         String label = TitleCompatibility.label(context, id);
+        // space before the build is queued (owner pick 2026-12-13); the builder checks again as it goes
+        long romSize = extras == null ? 0 : extras.getLong("rom_size");
+        long need = 0;
+        boolean space = true;
+        long most = 0;
+        try {
+            need = BuildJob.required(romSize, false);
+            java.util.List<java.io.File> volumes = GameLibrary.volumes(context);
+            long[] usable = new long[volumes.size()];
+            for (int i = 0; i < usable.length; i++) {
+                usable[i] = volumes.get(i).getUsableSpace();
+                most = Math.max(most, usable[i]);
+            }
+            space = romSize <= 0 || BuildJob.fits(need, usable);
+        } catch (java.io.IOException | RuntimeException unknown) {
+            space = true;
+        }
         String notice;
-        if (!memory) {
+        if (!space) {
+            notice = "Not enough free space for this build. It needs about " + BuildJob.gigabytes(need)
+                    + " GB, and the most free space on the console or a card is " + BuildJob.gigabytes(most)
+                    + " GB. Free up space, then try again.\n\n" + BuildMemory.importHelp();
+        } else if (!memory) {
             notice = BuildMemory.MESSAGE;
         } else if (!tools) {
             notice = "This image does not include the offline compiler.\n\n" + BuildMemory.importHelp();
@@ -178,7 +199,7 @@ public final class GamesProvider extends ContentProvider {
             int keysHelp = context.getResources().getIdentifier("encrypted_card_key_help", "string", context.getPackageName());
             if (keysHelp != 0) notice += "\n\n" + context.getString(keysHelp);
         }
-        result.putBoolean("build_allowed", memory && tools);
+        result.putBoolean("build_allowed", memory && tools && space);
         result.putBoolean("overnight_supported", true);
         result.putBoolean("failure_report_supported", true);
         result.putBoolean("split_supported", true);
