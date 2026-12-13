@@ -515,6 +515,12 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
 
         // L3 stands in for FN on handhelds with no FN
         let hotkey = keys.contains(&FN) || keys.contains(&L3);
+        // SELECT + R2 held: fast forward, the frames run as fast as the game can make them; the two
+        // buttons stay with us meanwhile (andr36oid)
+        let fast = input::fast_forward(&keys, hotkey);
+        if fast && !input::fast_forward(&held, false) {
+            note = Some(("Fast forward", Instant::now()));
+        }
         if input::exit_combo(&keys, start, osh_pb) {
             break;
         }
@@ -596,7 +602,10 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
                 cursor_moved = Some(Instant::now());
             }
         }
-        let mut touching = !c_stick && keys.contains(&R2);
+        if fast {
+            buttons.set(PadState::SELECT, false);
+        }
+        let mut touching = !c_stick && keys.contains(&R2) && !fast;
         // a finger on the bottom screen where it is shown touches there, and
         // moves the cursor along: on the panel, unless the bottom screen is on
         // a second window by itself, or there
@@ -758,7 +767,10 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
         if let Some(hint) = &hint {
             hint.report(now - began);
         }
-        if next > now {
+        if fast {
+            // fast forward: no waiting for the panel, start the next frame now
+            next = now;
+        } else if next > now {
             std::thread::sleep(next - now);
         } else if now - next > frame * 4 {
             // a game this far behind stays four frames behind, so the next

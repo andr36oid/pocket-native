@@ -887,3 +887,25 @@ mod tests {
         assert_eq!(pressed(&[A]), PadState::B);
     }
 }
+
+/// Fast forward while SELECT and R2 are held, the same in every player (andr36oid, 2026-12-13). Not
+/// with the hotkey held, which has its own SELECT combination.
+pub fn fast_forward(keys: &std::collections::HashSet<u16>, hotkey: bool) -> bool {
+    !hotkey && keys.contains(&SELECT) && keys.contains(&R2)
+}
+
+#[cfg(test)]
+mod fast_forward_tests {
+    use super::*;
+    use std::collections::HashSet;
+    fn keys(k: &[u16]) -> HashSet<u16> { k.iter().copied().collect() }
+    // Hold SELECT + R2 to fast forward, the same in every player (owner 2026-12-13)
+    #[test]
+    fn select_and_r2_held() { assert!(fast_forward(&keys(&[SELECT, R2]), false)); }
+    #[test]
+    fn r2_alone_is_touch() { assert!(!fast_forward(&keys(&[R2]), false)); }
+    #[test]
+    fn select_alone_is_select() { assert!(!fast_forward(&keys(&[SELECT]), false)); }
+    #[test]
+    fn not_with_the_hotkey() { assert!(!fast_forward(&keys(&[SELECT, R2, FN]), true)); }
+}
