@@ -162,7 +162,7 @@ report.
 | Tap FN, or L3 + R2 | Opens the menu and pauses |
 | FN + Start | Quits |
 | Tap L2, or FN + L1 | Swaps the screens |
-| FN + R1 | Switches between both screens and one big screen |
+| L3 + R1 or FN + R1 | Cycles top only, side by side, and large top with small bottom. Saved per game. |
 | FN + Select | Switches the D-pad between D-pad, circle pad and touch cursor |
 
 On a handheld with no FN button, L3 does what FN does.

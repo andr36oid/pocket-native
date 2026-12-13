@@ -466,7 +466,7 @@ public class Launcher extends Activity {
             int cap = TitleSettings.cap(this, title);
             if (cap != 0) intent.putExtra("launcher_frame_cap", Integer.toString(cap));
             intent.putExtra("launcher_default_frame_cap", Integer.toString(TitleSettings.defaultCap(title)));
-            intent.putExtra("launcher_screen_layout", TitleSettings.layout(this, title));
+            TitleSettings.putLayoutExtras(this, title, intent);
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK |
                 (fresh ? Intent.FLAG_ACTIVITY_CLEAR_TASK : Intent.FLAG_ACTIVITY_SINGLE_TOP));

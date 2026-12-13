@@ -5,7 +5,7 @@
 //! ZAKURO_KMS=1 ZAKURO_RECOMPILED=title.so ZAKURO_DATA=dir pocket-native <rom>
 //!
 //! A tap of FN, or L3 and R2 together, opens the menu, FN+Start quits (Select+Start on the RG351P/M), a tap
-//! of L2 or FN+L1 swaps the screens, FN+R1 shows both or one big, FN+Select
+//! of L2 or FN+L1 swaps the screens, FN+R1 cycles the layouts, FN+Select
 //! turns the d-pad into the circle pad or the touch cursor, L3 doing for FN
 //! in these, the right stick moves the touch cursor and R2 touches, or tilts
 //! the console with L2 held, and R3 makes it the C-stick with L2 and R2 as
@@ -97,11 +97,11 @@ fn apply_power(power: Power) {
 /// runs the frontend with the program's arguments, the ROM first, or
 /// --probe, the ROM and frames. Ends the process when the game is done.
 pub fn run(args: Vec<String>) {
-    run_with_settings(args, None, None, None);
+    run_with_settings(args, None, None, None, None);
 }
 
 /// Starts the game with the Android launcher's per-title presentation settings.
-pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_cap: Option<u32>, layout: Option<&str>) {
+pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_cap: Option<u32>, layout: Option<&str>, layout_request: Option<&str>) {
     let probing = args.first().is_some_and(|arg| arg == "--probe");
     if probing {
         args.remove(0);
@@ -161,9 +161,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
     };
     (settings.layout, settings.swapped) = (game.layout.unwrap_or(default_layout), game.swapped.unwrap_or(default_swapped));
     settings.frame_cap = presentation_cap(frame_cap, game.frame_cap, default_cap, settings.frame_cap);
-    if let Some((layout, swapped)) = layout.and_then(launcher_layout) {
-        (settings.layout, settings.swapped) = (layout, swapped);
-    }
+    apply_launcher_layout(&mut settings, &mut game, layout, layout_request);
     let save_shared_settings = |settings: &Settings| {
         if cfg!(target_os = "android") {
             let mut shared = settings.clone();
@@ -390,7 +388,7 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
         let controls_overlay = on_screen.as_ref().map(|held| controls.overlay(&font, held));
         tick += 1;
         let pressed = |key: u16| keys.contains(&key) && !held.contains(&key);
-        let [fn_pressed, start, select, l1, l2, r1] = [FN, START, SELECT, L1, L2, R1].map(pressed);
+        let [fn_pressed, start, select, l1, l2] = [FN, START, SELECT, L1, L2].map(pressed);
         // FN pressed and let go on its own opens and closes the menu
         if fn_pressed {
             fn_alone = true;
@@ -539,8 +537,11 @@ pub fn run_with_settings(mut args: Vec<String>, frame_cap: Option<u32>, default_
         if hotkey && l1 || l2_tapped {
             settings.swapped = !settings.swapped;
         }
-        if hotkey && r1 {
-            settings.layout = if settings.layout == Layout::TopOnly { Layout::BigTop } else { Layout::TopOnly };
+        if layout_chord_pressed(&keys, &held) {
+            settings.layout = next_screen_layout(settings.layout, settings.swapped);
+            settings.swapped = false;
+            (game.layout, game.swapped) = (Some(settings.layout), Some(false));
+            settings::save(&game_path, &game);
         }
         if hotkey && select {
             let (dpad, said) = match settings.dpad {
@@ -865,6 +866,30 @@ fn presentation_cap(override_cap: Option<u32>, saved: Option<u32>, default_cap: 
         .or(saved)
         .or(default_cap.filter(|cap| matches!(*cap, 20 | 30 | 60)))
         .unwrap_or(global)
+}
+
+fn layout_chord_pressed(keys: &HashSet<u16>, held: &HashSet<u16>) -> bool {
+    let chord = |buttons: &HashSet<u16>| buttons.contains(&R1) && (buttons.contains(&L3) || buttons.contains(&FN));
+    chord(keys) && !chord(held)
+}
+
+fn next_screen_layout(layout: Layout, swapped: bool) -> Layout {
+    match (layout, swapped) {
+        (Layout::TopOnly, false) => Layout::SideBySide,
+        (Layout::SideBySide, false) => Layout::BigTop,
+        _ => Layout::TopOnly,
+    }
+}
+
+fn apply_launcher_layout(settings: &mut Settings, game: &mut GameSettings, choice: Option<&str>, request: Option<&str>) {
+    // A settings change is a fresh request. Later launches keep the most recent in-game layout.
+    if request.is_some() && game.layout_request.as_deref() == request {
+        return;
+    }
+    if let Some((layout, swapped)) = choice.and_then(launcher_layout) {
+        (settings.layout, settings.swapped) = (layout, swapped);
+    }
+    game.layout_request = request.map(str::to_owned);
 }
 
 fn launcher_layout(choice: &str) -> Option<(Layout, bool)> {

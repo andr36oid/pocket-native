@@ -22,6 +22,10 @@ trait Device {
     fn underruns(&self) -> i32 {
         0
     }
+    /// Real queued output needed before turning off the stretcher, at the title's rate.
+    fn reserve(&self) -> f64 {
+        0.0
+    }
     /// past how far behind, in seconds, the oldest sound is left out, and
     /// down to how far.
     fn catch_up(&self) -> (f64, f64) {
@@ -111,7 +115,8 @@ impl Pacer {
     fn take(&mut self, device: &mut dyn Device, input: &[[i16; 2]]) -> f64 {
         self.stretch.feed(input);
         // the sound not yet heard: in the device, and here, not stretched yet
-        let behind = device.queued() as f64 + self.stretch.pending() as f64;
+        let queued = device.queued().max(0) as f64;
+        let behind = queued + self.stretch.pending() as f64;
         // far behind, after a stall or with a device that holds less than it
         // should, the oldest is left out to catch up at once rather than be
         // stretched away over minutes
@@ -124,7 +129,13 @@ impl Pacer {
         // back, the sound goes out as it came: every stretched segment is a
         // splice, and a steady one every 23 ms made a game's square waves
         // choppy
-        let ratio = if (behind - self.target).abs() < self.target / 2.0 + (SEGMENT + SEEK) as f64 { 1.0 } else { self.ratio };
+        let ratio = if queued >= device.reserve()
+            && (behind - self.target).abs() < self.target / 2.0 + (SEGMENT + SEEK) as f64
+        {
+            1.0
+        } else {
+            self.ratio
+        };
         self.applied = ratio;
         self.chunk.clear();
         self.stretch.stretch(ratio, &mut self.chunk);
@@ -249,6 +260,9 @@ struct AAudio {
     at: f64,
     last: [f32; 2],
     out: Vec<[i16; 2]>,
+    running: bool,
+    prime_frames: i64,
+    reserve: f64,
 }
 
 #[cfg(target_os = "android")]
@@ -283,20 +297,35 @@ impl AAudio {
         // any result but 0 for one, so it is read back instead
         let _ = stream.set_buffer_size_in_frames(wanted);
         let size = stream.buffer_size_in_frames();
-        if let Err(error) = stream.request_start() {
-            log::warn!("could not start AAudio, playing without sound, {error:?}");
-            return None;
+        let step = AUDIO_SAMPLE_RATE / rate;
+        let prime_frames = (burst * 2).max((rate * 0.05) as i32).min(size.max(1)) as i64;
+        let reserve = f64::from(burst.min((size / 4).max(1))) * step;
+        log::info!("sound through AAudio at {rate} Hz, {burst} frames a burst, a buffer of {size} of {} frames, {:?}, prime {prime_frames}", stream.buffer_capacity_in_frames(), stream.performance_mode());
+        Some(AAudio { step, stream, at: 0.0, last: [0.0; 2], out: Vec::new(), running: false, prime_frames, reserve })
+    }
+
+    fn queued_output(&self) -> i64 {
+        (self.stream.frames_written() - self.stream.frames_read()).max(0)
+    }
+
+    fn start_if_primed(&mut self) -> bool {
+        if !self.running && self.queued_output() >= self.prime_frames {
+            match self.stream.request_start() {
+                Ok(()) => self.running = true,
+                Err(error) => {
+                    log::warn!("could not start AAudio after priming, {error:?}");
+                    return false;
+                }
+            }
         }
-        log::info!("sound through AAudio at {rate} Hz, {burst} frames a burst, a buffer of {size} of {} frames, {:?}", stream.buffer_capacity_in_frames(), stream.performance_mode());
-        Some(AAudio { step: AUDIO_SAMPLE_RATE / rate as f64, stream, at: 0.0, last: [0.0; 2], out: Vec::new() })
+        true
     }
 }
 
 #[cfg(target_os = "android")]
 impl Device for AAudio {
     fn queued(&mut self) -> i64 {
-        let device = (self.stream.frames_written() - self.stream.frames_read()).max(0);
-        (device as f64 * self.step) as i64
+        (self.queued_output() as f64 * self.step) as i64
     }
 
     fn target(&self) -> f64 {
@@ -307,8 +336,14 @@ impl Device for AAudio {
         self.stream.x_run_count()
     }
 
+    fn reserve(&self) -> f64 {
+        self.reserve
+    }
+
     fn idle(&mut self, idle: bool) {
-        let _ = if idle { self.stream.request_pause() } else { self.stream.request_start() };
+        if idle && self.running && self.stream.request_pause().is_ok() {
+            self.running = false;
+        }
     }
 
     fn write(&mut self, frames: &[[i16; 2]]) {
@@ -325,10 +360,16 @@ impl Device for AAudio {
             self.last = next;
         }
         let mut done = 0;
-        while done < self.out.len() {
-            // SAFETY: the frames left, interleaved stereo 16-bit as the stream
-            // was opened, waiting at most a tenth of a second for room
-            match unsafe { self.stream.write(self.out[done..].as_ptr().cast(), (self.out.len() - done) as i32, 100_000_000) } {
+        while self.start_if_primed() && done < self.out.len() {
+            let left = self.out.len() - done;
+            let (count, timeout) = if self.running {
+                (left, 100_000_000)
+            } else {
+                let remaining = (self.prime_frames - self.queued_output()).max(1) as usize;
+                (left.min(remaining), 0)
+            };
+            // SAFETY: these frames are interleaved stereo 16-bit as requested at open.
+            match unsafe { self.stream.write(self.out[done..].as_ptr().cast(), count as i32, timeout) } {
                 Ok(0) | Err(_) => break,
                 Ok(written) => done += written as usize,
             }

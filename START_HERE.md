@@ -281,8 +281,8 @@ worth knowing first:
   for 60. Strong devices (PCs, strong phones) start at 60, and at 2x
   resolution.
 - **Display > Layout:** both screens, one big screen, side by side and
-  more. FN + R1 switches between both screens and one big one in game
-  on a Linux handheld.
+  more. In game, L3 + R1 or FN + R1 cycles top only, side by side, and
+  large top with small bottom. The choice is saved per game.
 - **This game:** options for that game, where it has any.
 - **Advanced settings > Most compatible:** for a game that crashes or
   looks wrong, then **Restart game**. If that fixes it, the setting

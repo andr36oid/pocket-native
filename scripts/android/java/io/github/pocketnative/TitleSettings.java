@@ -1,9 +1,12 @@
 package io.github.pocketnative;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 final class TitleSettings {
     private static final Set<String> LAYOUTS = Set.of("auto", "big_top", "swapped", "top_only",
@@ -49,6 +52,14 @@ final class TitleSettings {
         return file(context).getString(title + ".layout", "auto");
     }
 
+    static void putLayoutExtras(Context context, String title, Intent intent) {
+        Map<String, ?> values = file(context).getAll();
+        Object layout = values.get(title + ".layout");
+        Object request = values.get(title + ".layout_request");
+        intent.putExtra("launcher_screen_layout", layout instanceof String ? (String) layout : "auto");
+        intent.putExtra("launcher_layout_request", request instanceof String ? (String) request : "legacy");
+    }
+
     static boolean set(Context context, String title, Bundle values) {
         if (values == null || (!values.containsKey("frame_cap") && !values.containsKey("screen_layout"))) {
             throw new IllegalArgumentException("Choose a frame cap or screen layout");
@@ -63,6 +74,7 @@ final class TitleSettings {
             String layout = values.getString("screen_layout");
             if (!validLayout(layout)) throw new IllegalArgumentException("Invalid screen layout");
             edit.putString(title + ".layout", layout);
+            edit.putString(title + ".layout_request", UUID.randomUUID().toString());
         }
         return edit.commit();
     }
