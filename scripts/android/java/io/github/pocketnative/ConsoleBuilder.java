@@ -37,11 +37,15 @@ public final class ConsoleBuilder extends Service {
     private static final String TOOLS = "/system/bin/pocket-native";
     private static volatile BuildJob active;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Runnable afterGameStart = this::runNext;
+    private final Runnable tryQueue = this::runNext;
+    private PowerManager power;
     private PowerManager.WakeLock wake;
     private long started, carried, lastNotice;
+    private long coolUntil;
+    private volatile boolean cooling;
     private int lastStartId;
-    private boolean waitingOvernight;
+    private boolean waitingConditions;
+    private boolean thermalListenerRegistered;
 
     static boolean running() { return active != null; }
 
@@ -72,12 +76,14 @@ public final class ConsoleBuilder extends Service {
     static final class Battery {
         final boolean charging;
         final int percent;
+        final int temperature;
 
         Battery(Intent intent) {
             charging = intent != null && intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
             int level = intent == null ? -1 : intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
             int scale = intent == null ? -1 : intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
             percent = level < 0 || scale <= 0 ? -1 : level * 100 / scale;
+            temperature = intent == null ? -1 : intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
         }
 
         boolean low() { return BuildQueuePolicy.lowBattery(charging, percent); }
@@ -89,38 +95,67 @@ public final class ConsoleBuilder extends Service {
 
     private String conditionPause(BuildJob job, Battery state) {
         if (job.overnight && !BuildQueuePolicy.overnightReady(state.charging,
-                getSystemService(PowerManager.class).isInteractive())) {
+                power.isInteractive())) {
             return "overnight";
         }
+        if (cooling) return "thermal";
         return state.low() ? "battery" : null;
     }
+
+    private void updateCooling(Battery state, int thermalStatus) {
+        long now = SystemClock.elapsedRealtime();
+        if (BuildCooling.hot(thermalStatus, state.temperature)) {
+            cooling = true;
+            coolUntil = now + BuildCooling.RETRY_MS;
+        } else if (now >= coolUntil && BuildCooling.cooled(thermalStatus, state.temperature)) {
+            cooling = false;
+        }
+    }
+
+    private void powerChanged(Battery state, int thermalStatus) {
+        updateCooling(state, thermalStatus);
+        BuildJob job = active;
+        if (job == null) {
+            holdAwake(false);
+            if (waitingConditions) runNext();
+            return;
+        }
+        String pause = conditionPause(job, state);
+        holdAwake(state.charging && pause == null);
+        try {
+            if (pause != null) {
+                BuildQueue.requestConditionPause(this, job.jobId, pause);
+                signal(job);
+            } else if (job.work != null && job.work.isDirectory()) {
+                updateCompileSlots(job, state, thermalStatus);
+            }
+        } catch (IOException failure) {
+            Log.w("PocketNative", "Could not update the build after a power change", failure);
+        }
+    }
+
+    private final PowerManager.OnThermalStatusChangedListener thermalChanges =
+            status -> powerChanged(battery(this), status);
 
     private final BroadcastReceiver powerChanges = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             Battery state = Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())
                     ? new Battery(intent) : battery(context);
-            BuildJob job = active;
-            if (job == null) {
-                holdAwake(false);
-                if (waitingOvernight) runNext();
-                return;
-            }
-            String pause = conditionPause(job, state);
-            holdAwake(state.charging && pause == null);
-            if (pause == null) return;
-            try {
-                BuildQueue.requestConditionPause(ConsoleBuilder.this, job.jobId, pause);
-                signal(job);
-            } catch (IOException failure) {
-                Log.w("PocketNative", "Could not pause after a power change", failure);
-            }
+            powerChanged(state, power.getCurrentThermalStatus());
         }
     };
 
     @Override public void onCreate() {
         super.onCreate();
-        wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pocketnative:console-build");
+        power = getSystemService(PowerManager.class);
+        wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pocketnative:console-build");
         wake.setReferenceCounted(false);
+        try {
+            power.addThermalStatusListener(getMainExecutor(), thermalChanges);
+            thermalListenerRegistered = true;
+        } catch (RuntimeException unavailable) {
+            Log.i("PocketNative", "Thermal status listener unavailable", unavailable);
+        }
         IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
         filter.addAction(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_SCREEN_OFF);
@@ -147,19 +182,20 @@ public final class ConsoleBuilder extends Service {
     }
 
     private void runNext() {
-        main.removeCallbacks(afterGameStart);
-        waitingOvernight = false;
+        main.removeCallbacks(tryQueue);
+        waitingConditions = false;
         long startDelay = Launcher.gameStartDelay();
         if (startDelay > 0) {
-            main.postDelayed(afterGameStart, startDelay);
+            main.postDelayed(tryQueue, startDelay);
             return;
         }
         try {
             if (!Launcher.gameBusy(this)) {
                 Battery state = battery(this);
+                updateCooling(state, power.getCurrentThermalStatus());
                 BuildJob job;
                 synchronized (BuildQueue.class) {
-                    job = BuildQueue.next(this, state.charging, state.percent);
+                    job = BuildQueue.next(this, state.charging, state.percent, cooling);
                     active = job;
                 }
                 if (job != null) {
@@ -169,11 +205,12 @@ public final class ConsoleBuilder extends Service {
                     return;
                 }
             }
-            BuildJob overnight = BuildQueue.waitingForOvernight(this);
-            if (overnight != null) {
-                waitingOvernight = true;
+            BuildJob waiting = BuildQueue.waitingForConditions(this);
+            if (waiting != null) {
+                waitingConditions = true;
                 holdAwake(false);
-                getSystemService(NotificationManager.class).notify(NOTICE, notice(overnight));
+                getSystemService(NotificationManager.class).notify(NOTICE, notice(waiting));
+                if ("waiting_for_cooling".equals(waiting.status)) main.postDelayed(tryQueue, BuildCooling.RETRY_MS);
                 return;
             }
             if (BuildQueue.waitingForCharge(this)) ConsoleEvents.whenCharging(this);
@@ -198,8 +235,9 @@ public final class ConsoleBuilder extends Service {
     }
 
     @Override public void onDestroy() {
-        main.removeCallbacks(afterGameStart);
+        main.removeCallbacks(tryQueue);
         unregisterReceiver(powerChanges);
+        if (thermalListenerRegistered) power.removeThermalStatusListener(thermalChanges);
         holdAwake(false);
         super.onDestroy();
     }
@@ -220,7 +258,8 @@ public final class ConsoleBuilder extends Service {
         return new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle(job == null ? "Pocket Native" : job.name)
                 .setContentText(job == null ? "Opening build" :
-                        "waiting_for_overnight".equals(job.status) ? null : job.phase())
+                        "waiting_for_overnight".equals(job.status) || "waiting_for_cooling".equals(job.status)
+                                ? null : job.phase())
                 .setProgress(100, progress, progress == 0).setOnlyAlertOnce(true).setOngoing(true)
                 .setContentIntent(open).build();
     }
@@ -265,6 +304,7 @@ public final class ConsoleBuilder extends Service {
             }
             if (job.step == BuildJob.COMPILE) {
                 job.checkSpace(volume);
+                updateCompileSlots(job, battery(this), power.getCurrentThermalStatus());
                 command(job, Arrays.asList("console-compile", job.work.getPath()));
                 advance(job, BuildJob.PACKAGE);
             }
@@ -310,7 +350,7 @@ public final class ConsoleBuilder extends Service {
             try {
                 String request = BuildQueue.request(this, job.jobId);
                 switch (request) {
-                    case "pause": case "battery": case "overnight":
+                    case "pause": case "battery": case "overnight": case "thermal":
                         job.status = BuildQueue.pauseState(request);
                         job.message = BuildQueue.pauseMessage(job.status);
                         break;
@@ -348,6 +388,18 @@ public final class ConsoleBuilder extends Service {
         save(job);
     }
 
+    private void updateCompileSlots(BuildJob job, Battery state, int thermalStatus) throws IOException {
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        getSystemService(ActivityManager.class).getMemoryInfo(memory);
+        int slots = BuildCooling.slots(thermalStatus, state.temperature, memory.totalMem, memory.availMem);
+        synchronized (job) {
+            if (job.work != null && job.work.isDirectory()) {
+                Files.write(new File(job.work, "compile-slots").toPath(),
+                        Integer.toString(slots).getBytes(StandardCharsets.US_ASCII));
+            }
+        }
+    }
+
     private void copyGame(BuildJob job) throws IOException {
         if (job.rom().isFile()) return;
         File part = new File(job.work, "source.part");
@@ -381,6 +433,7 @@ public final class ConsoleBuilder extends Service {
 
     private void command(BuildJob job, List<String> args) throws IOException, InterruptedException {
         checkRequested(job);
+        job.appendLog("\n[" + args.get(0) + "]\n");
         List<String> command = new ArrayList<>();
         command.add(TOOLS + "/3dsrecomp");
         command.addAll(args);
@@ -395,6 +448,7 @@ public final class ConsoleBuilder extends Service {
         environment.put("RECOMP_CFLAGS", "-ffreestanding -fintegrated-cc1 -DRECOMP_FASTMEM -resource-dir " + TOOLS + "/resource");
         environment.put("RECOMP_A64", "1");
         environment.put("RECOMP_JOBS", "1");
+        environment.put("POCKET_NATIVE_BUILD_CACHE", new File(getCacheDir(), "compiled-code").getPath());
         environment.put("RAYON_NUM_THREADS", "1");
         environment.put("TMPDIR", job.work.getPath());
         Process child = process.start();
@@ -403,6 +457,10 @@ public final class ConsoleBuilder extends Service {
         try (BufferedReader output = new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = output.readLine()) != null) {
+                if (!line.startsWith("PROGRESS\t") && !line.startsWith("METRIC\t")) {
+                    if (job.work != null) line = line.replace(job.work.getPath(), ".");
+                    job.appendLog(line + "\n");
+                }
                 if (line.startsWith("ERROR\t")) failure = line.substring(6);
                 noSpace |= isOutOfSpace(line);
                 consume(job, line);

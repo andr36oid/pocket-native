@@ -14,6 +14,7 @@ import org.json.JSONObject;
 /** A persisted job and its compiler checkpoint. */
 final class BuildJob {
     static final int COPY = 0, GENERATE = 1, COMPILE = 2, PACKAGE = 3, INSTALL = 4, COMPLETE = 5;
+    private static final int LOG_LIMIT = 8192;
     final Uri source;
     final String name;
     final String extension;
@@ -29,6 +30,7 @@ final class BuildJob {
     String message = "";
     String titleId = "";
     String request = "";
+    final StringBuilder log = new StringBuilder();
     long updatedAt;
     long elapsedMs, compileMs, doneWeight, totalWeight, generationKib, compileKib, linkKib, packageKib;
     int done, total;
@@ -98,7 +100,7 @@ final class BuildJob {
                 .put("extension", extension).put("size", size).put("estimate", estimateMinutes)
                 .put("job_id", jobId).put("source_title", sourceTitle).put("request", request)
                 .put("work", work == null ? "" : work.getPath()).put("updated_at", updatedAt)
-                .put("decrypt", decrypt).put("overnight", overnight)
+                .put("decrypt", decrypt).put("overnight", overnight).put("log", log.toString())
                 .put("step", step).put("status", status).put("message", message).put("titleId", titleId)
                 .put("elapsed", elapsedMs).put("compileMs", compileMs).put("doneWeight", doneWeight)
                 .put("totalWeight", totalWeight).put("done", done).put("total", total)
@@ -121,6 +123,7 @@ final class BuildJob {
         job.updatedAt = data.optLong("updated_at");
         job.decrypt = data.optBoolean("decrypt", true);
         job.overnight = data.optBoolean("overnight");
+        job.appendLog(data.optString("log"));
         job.elapsedMs = data.optLong("elapsed");
         job.compileMs = data.optLong("compileMs");
         job.doneWeight = data.optLong("doneWeight");
@@ -160,9 +163,16 @@ final class BuildJob {
     File pauseFile() { return new File(work, "pause"); }
     File rom() { return new File(work, "source" + extension); }
 
+    void appendLog(String text) {
+        int from = Math.max(0, text.length() - LOG_LIMIT);
+        log.append(text, from, text.length());
+        int excess = log.length() - LOG_LIMIT;
+        if (excess > 0) log.delete(0, excess);
+    }
+
     String state() {
         switch (request) {
-            case "pause": case "battery": case "overnight": return "pausing";
+            case "pause": case "battery": case "overnight": case "thermal": return "pausing";
             case "cancel": return "cancelling";
             default: return status;
         }

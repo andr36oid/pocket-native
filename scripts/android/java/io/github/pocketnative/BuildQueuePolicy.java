@@ -23,7 +23,8 @@ final class BuildQueuePolicy {
             if (terminal(state)) continue;
             if ("cancelling".equals(state)) return i;
             if ("paused".equals(state) || "pausing".equals(state) ||
-                    "waiting_for_storage".equals(state) || "waiting_for_overnight".equals(state)) return -1;
+                    "waiting_for_storage".equals(state) || "waiting_for_overnight".equals(state) ||
+                    "waiting_for_cooling".equals(state)) return -1;
             if ("waiting_for_charge".equals(state) && !charging) return -1;
             return lowBattery(charging, batteryPercent) ? -1 : i;
         }

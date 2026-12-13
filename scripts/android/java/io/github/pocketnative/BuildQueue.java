@@ -134,6 +134,10 @@ final class BuildQueue {
     }
 
     static synchronized BuildJob next(Context context, boolean charging, int percent) throws IOException {
+        return next(context, charging, percent, false);
+    }
+
+    static synchronized BuildJob next(Context context, boolean charging, int percent, boolean cooling) throws IOException {
         List<BuildJob> jobs = read(context);
         List<String> states = new ArrayList<>();
         boolean overnight = BuildQueuePolicy.overnightReady(charging,
@@ -155,9 +159,11 @@ final class BuildQueue {
             if (BuildQueuePolicy.terminal(job.status)) continue;
             if ("paused".equals(job.status) || "cancel".equals(job.request)) break;
             String waiting = !job.storageReady(context) ? "waiting_for_storage" :
-                    job.overnight && !overnight ? "waiting_for_overnight" : null;
+                    job.overnight && !overnight ? "waiting_for_overnight" :
+                    cooling ? "waiting_for_cooling" : null;
             if (waiting == null && ("waiting_for_storage".equals(job.status) ||
-                    "waiting_for_overnight".equals(job.status))) waiting = "queued";
+                    "waiting_for_overnight".equals(job.status) ||
+                    "waiting_for_cooling".equals(job.status))) waiting = "queued";
             if (waiting != null && !waiting.equals(job.status)) {
                 job.status = waiting;
                 job.message = pauseMessage(job.status);
@@ -185,7 +191,8 @@ final class BuildQueue {
     }
 
     static String pauseMessage(String state) {
-        if ("waiting_for_overnight".equals(state) || "queued".equals(state)) return "";
+        if ("waiting_for_overnight".equals(state) || "waiting_for_cooling".equals(state) ||
+                "queued".equals(state)) return "";
         if ("waiting_for_storage".equals(state)) return "Put the games card back in to continue the build.";
         return "waiting_for_charge".equals(state) ? "Battery below 20 percent - plug in to continue."
                 : "Completed files are saved.";
@@ -196,14 +203,15 @@ final class BuildQueue {
             case "pause": return "paused";
             case "battery": return "waiting_for_charge";
             case "overnight": return "waiting_for_overnight";
+            case "thermal": return "waiting_for_cooling";
             default: return null;
         }
     }
 
-    static synchronized BuildJob waitingForOvernight(Context context) throws IOException {
+    static synchronized BuildJob waitingForConditions(Context context) throws IOException {
         for (BuildJob job : read(context)) {
             if (!BuildQueuePolicy.terminal(job.status)) {
-                return "waiting_for_overnight".equals(job.status) ? job : null;
+                return "waiting_for_overnight".equals(job.status) || "waiting_for_cooling".equals(job.status) ? job : null;
             }
         }
         return null;
@@ -238,6 +246,12 @@ final class BuildQueue {
                 job.status = "queued";
                 job.message = "";
                 job.request = "";
+                break;
+            case "build_now":
+                if (!job.overnight || !"waiting_for_overnight".equals(job.state())) throw new IOException();
+                job.overnight = false;
+                job.status = "queued";
+                job.message = "";
                 break;
             case "cancel":
                 if ("complete".equals(job.status)) throw new IOException("This build is already complete");
@@ -286,6 +300,12 @@ final class BuildQueue {
 
     static synchronized String request(Context context, String id) throws IOException {
         return find(read(context), id).request;
+    }
+
+    static synchronized BuildJob failedJob(Context context, String id) throws IOException {
+        BuildJob job = find(read(context), id);
+        if (!"failed".equals(job.status)) throw new IOException();
+        return job;
     }
 
     static synchronized void checkpoint(Context context, BuildJob job, boolean finishing) throws IOException {

@@ -79,6 +79,7 @@ pub struct Prepared {
     pub dir: PathBuf,
     pub sources: Vec<String>,
     pub library: PathBuf,
+    pub cache_key: Option<String>,
 }
 
 impl Prepared {
@@ -89,6 +90,9 @@ impl Prepared {
 
     pub fn save(&self, work: &Path) -> Result<(), String> {
         let mut text = format!("game\t{}\nid\t{}\ndir\t{}\nlibrary\t{}\n", self.game.display(), self.id, self.dir.display(), self.library.display());
+        if let Some(key) = &self.cache_key {
+            text.push_str(&format!("cache_key\t{key}\n"));
+        }
         self.sources.iter().for_each(|source| text += &format!("source\t{source}\n"));
         let path = Self::path(work);
         let part = path.with_extension("part");
@@ -104,13 +108,14 @@ impl Prepared {
 
     pub fn load(work: &Path) -> Result<Prepared, String> {
         let text = std::fs::read_to_string(Self::path(work)).map_err(|e| format!("{}, {e}, the game isn't prepared", Self::path(work).display()))?;
-        let mut prepared = Prepared { game: PathBuf::new(), id: String::new(), dir: PathBuf::new(), sources: Vec::new(), library: PathBuf::new() };
+        let mut prepared = Prepared { game: PathBuf::new(), id: String::new(), dir: PathBuf::new(), sources: Vec::new(), library: PathBuf::new(), cache_key: None };
         for (key, value) in text.lines().filter_map(|line| line.split_once('\t')) {
             match key {
                 "game" => prepared.game = value.into(),
                 "id" => prepared.id = value.into(),
                 "dir" => prepared.dir = value.into(),
                 "library" => prepared.library = value.into(),
+                "cache_key" => prepared.cache_key = Some(value.into()),
                 "source" => prepared.sources.push(value.into()),
                 _ => {}
             }
@@ -153,7 +158,7 @@ pub fn prepare(kit: &Kit, events: &(dyn Fn(Event) + Sync)) -> Result<Prepared, S
         say("the game carries the console's Mii parts, kept for Mii heads (experimental)".to_owned());
     }
     let library = generated.dir.join(recomp_abi::library_name(generated.title.program_id()));
-    let prepared = Prepared { game, id, dir: generated.dir, sources: generated.sources, library };
+    let prepared = Prepared { game, id, dir: generated.dir, sources: generated.sources, library, cache_key: None };
     prepared.save(kit.work)?;
     Ok(prepared)
 }

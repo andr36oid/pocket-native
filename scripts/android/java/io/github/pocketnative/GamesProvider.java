@@ -4,10 +4,12 @@ import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.app.ActivityManager;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Bundle;
 import java.io.IOException;
 import java.util.Arrays;
@@ -93,13 +95,16 @@ public final class GamesProvider extends ContentProvider {
                     enqueue(context, title(arg), extras, result);
                     ConsoleBuilder.kick(context);
                     break;
-                case "pause": case "resume": case "cancel": case "dismiss":
+                case "pause": case "resume": case "cancel": case "dismiss": case "build_now":
                     BuildQueue.control(context, method, arg);
                     ConsoleBuilder.kick(context);
                     break;
                 case "refresh":
                     CardImportService.request(context);
                     ConsoleBuilder.kick(context);
+                    break;
+                case "failure_report":
+                    result.putString("report_text", failureReport(context, BuildQueue.failedJob(context, arg)));
                     break;
                 default:
                     throw new IllegalArgumentException("Unknown build request");
@@ -162,6 +167,7 @@ public final class GamesProvider extends ContentProvider {
         }
         result.putBoolean("build_allowed", memory && tools);
         result.putBoolean("overnight_supported", true);
+        result.putBoolean("failure_report_supported", true);
         result.putString("notice", label + "\n\n" + notice);
         result.putInt("estimate_minutes", estimate);
         result.putBoolean("charging", battery.charging);
@@ -170,6 +176,16 @@ public final class GamesProvider extends ContentProvider {
         result.putInt("frame_cap", TitleSettings.cap(context, id));
         result.putInt("default_frame_cap", TitleSettings.defaultCap(id));
         result.putString("screen_layout", TitleSettings.layout(context, id));
+    }
+
+    private static String failureReport(Context context, BuildJob job) {
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        context.getSystemService(ActivityManager.class).getMemoryInfo(memory);
+        return "Pocket Native\nTitle ID: " + job.sourceTitle + "\nStage: " + job.stage() +
+                "\nError: " + job.message + "\nConsole: " + Build.MANUFACTURER + " " + Build.MODEL +
+                "\nAndroid: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")" +
+                "\nHardware: " + Build.HARDWARE + "\nRAM: " + (memory.totalMem >> 20) + " MiB" +
+                "\n\nBuild log:\n" + job.log;
     }
 
     @Override public String getType(Uri uri) {

@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use crate::{abi, build, compile, decrypt, kit};
+use crate::{abi, build, compile, console_cache as cache, decrypt, kit};
 use crate::build::Event;
 use crate::kit::Prepared;
 use crate::rom::Title;
@@ -40,9 +40,30 @@ pub fn prepare(
     let overrides = titles.map(|root| root.join(&id).join("overrides"));
     let overrides = overrides.as_deref().filter(|path| path.is_dir());
     let dir = work.join("recomp");
-    let generated = build::generate_bounded(&game, |_| dir.clone(), overrides, Some(C_INSTRUCTIONS),
-        true, &paused, events)?;
-    if let Some(parts) = generated.title.mii_parts() {
+    let library = dir.join(abi::library_name(program_id));
+    let cache_dir = cache::directory();
+    let cache_key = cache_dir.as_ref().and_then(|_| match cache::key(&title, overrides) {
+        Ok(key) => Some(key),
+        Err(problem) => {
+            say(format!("Could not check the shared code cache: {problem}"));
+            None
+        }
+    });
+    stop_if_paused(&work)?;
+    let hit = cache_dir.as_ref().zip(cache_key.as_ref()).is_some_and(|(cache, key)| {
+        let cached = cache.join(format!("{key}.so"));
+        elf(&cached, true) && fs::create_dir_all(&dir).is_ok() &&
+            copy_part(&cached, &library, u64::MAX, &work).is_ok() && elf(&library, true)
+    });
+    let sources = if hit {
+        say("Using previously compiled code for this game".into());
+        Vec::new()
+    } else {
+        stop_if_paused(&work)?;
+        build::generate_bounded(&game, |_| dir.clone(), overrides, Some(C_INSTRUCTIONS),
+            true, &paused, events)?.sources
+    };
+    if let Some(parts) = title.mii_parts() {
         let mii = dir.join("CFL_Res.dat");
         fs::write(&mii, parts).map_err(error)?;
         sync_path(&mii)?;
@@ -57,8 +78,7 @@ pub fn prepare(
     sync_path(&dir)?;
     sync_path(&work)?;
     stop_if_paused(&work)?;
-    let library = dir.join(abi::library_name(program_id));
-    Prepared { game, id, dir, sources: generated.sources, library }.save(&work)?;
+    Prepared { game, id, dir, sources, library, cache_key }.save(&work)?;
     sync_path(&work)?;
     let mut usage = empty_usage();
     // SAFETY: usage points to writable memory for exactly one rusage.
@@ -72,11 +92,14 @@ pub fn compile(work: &Path) -> Result<(), String> {
     let work = work.canonicalize().map_err(error)?;
     let _lock = lock(&work)?;
     stop_if_paused(&work)?;
+    let prepared = checked_plan(&work)?;
+    if prepared.sources.is_empty() {
+        return Ok(());
+    }
     if std::env::var_os("RECOMP_LD").is_none_or(|value| value.is_empty()) {
         return Err("The console build requires the offline linker".into());
     }
     compile::check()?;
-    let prepared = checked_plan(&work)?;
     let sources = &prepared.sources;
     let weights: Vec<u64> = sources.iter().map(|name| {
         let size = fs::metadata(prepared.dir.join(name)).map_or(1, |metadata| metadata.len());
@@ -95,29 +118,32 @@ pub fn compile(work: &Path) -> Result<(), String> {
     progress(count, sources.len(), completed, total);
     let start = Instant::now();
     let mut peak = 0;
-    for ((name, object), weight) in sources.iter().zip(&objects).zip(&weights) {
+    let mut pending = sources.iter().zip(&objects).zip(&weights)
+        .filter(|((_, object), _)| !elf(object, false));
+    while let Some(((name, object), weight)) = pending.next() {
         stop_if_paused(&work)?;
-        if elf(object, false) {
-            continue;
+        let next = if fs::read_to_string(work.join("compile-slots")).is_ok_and(|slots| slots.trim() == "2") {
+            pending.next()
+        } else {
+            None
+        };
+        let (first, second) = std::thread::scope(|scope| {
+            let other = next.map(|((name, object), weight)| {
+                let dir = &prepared.dir;
+                let work = &work;
+                (scope.spawn(move || compile_object(dir, name, object, work)), weight)
+            });
+            let first = compile_object(&prepared.dir, name, object, &work);
+            (first, other.map(|(task, weight)| (task.join().expect("compiler worker panicked"), weight)))
+        });
+        for (result, weight) in std::iter::once((first, weight)).chain(second) {
+            let (unit_peak, begin) = result?;
+            peak = peak.max(unit_peak);
+            metric("object", unit_peak, begin);
+            completed += weight;
+            count += 1;
+            progress(count, sources.len(), completed, total);
         }
-        let part = object.with_extension("o.part");
-        let begin = Instant::now();
-        let mut unit_peak = 0;
-        for command in compile::checkpoint_steps(&prepared.dir, name, &part) {
-            unit_peak = unit_peak.max(run_child(command, &work, name)?);
-        }
-        if !elf(&part, false) {
-            return Err(format!("The compiler did not finish {name}"));
-        }
-        publish(&part, object)?;
-        if name.ends_with(".S") {
-            fs::remove_file(prepared.dir.join(name).with_extension("pre.s")).map_err(error)?;
-        }
-        peak = peak.max(unit_peak);
-        metric("object", unit_peak, begin);
-        completed += weight;
-        count += 1;
-        progress(count, sources.len(), completed, total);
     }
     metric("compile", peak, start);
     if !elf(&prepared.library, true) {
@@ -133,7 +159,32 @@ pub fn compile(work: &Path) -> Result<(), String> {
         publish(&part, &prepared.library)?;
         metric("link", peak, start);
     }
+    if let Some((cache, key)) = cache::directory().zip(prepared.cache_key.as_deref()) {
+        let cached = cache.join(format!("{key}.so"));
+        if !elf(&cached, true) {
+            if let Err(problem) = cache::store(&cache, key, &prepared.library) {
+                println!("Could not save the shared code cache: {problem}");
+            }
+        }
+    }
     Ok(())
+}
+
+fn compile_object(dir: &Path, name: &str, object: &Path, work: &Path) -> Result<(libc::c_long, Instant), String> {
+    let part = object.with_extension("o.part");
+    let begin = Instant::now();
+    let mut peak = 0;
+    for command in compile::checkpoint_steps(dir, name, &part) {
+        peak = peak.max(run_child(command, work, name)?);
+    }
+    if !elf(&part, false) {
+        return Err(format!("The compiler did not finish {name}"));
+    }
+    publish(&part, object)?;
+    if name.ends_with(".S") {
+        fs::remove_file(dir.join(name).with_extension("pre.s")).map_err(error)?;
+    }
+    Ok((peak, begin))
 }
 
 pub fn finish(work: &Path) -> Result<(), String> {
@@ -191,8 +242,11 @@ fn checked_plan(work: &Path) -> Result<Prepared, String> {
         relative && matches!(path.extension().and_then(|ext| ext.to_str()), Some("c" | "S"))
     };
     let id = u64::from_str_radix(&plan.id, 16).map_err(error)?;
+    let cached = plan.cache_key.as_deref().is_some_and(cache::valid_key);
     if plan.id != format!("{id:016X}") || plan.dir != work.join("recomp") ||
-        plan.library != plan.dir.join(abi::library_name(id)) || plan.sources.is_empty() ||
+        plan.library != plan.dir.join(abi::library_name(id)) ||
+        (plan.cache_key.is_some() && !cached) ||
+        (plan.sources.is_empty() && (!cached || !elf(&plan.library, true))) ||
         plan.sources.iter().any(|source| !valid_source(source)) {
         return Err("The build plan is incomplete or invalid".into());
     }

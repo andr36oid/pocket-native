@@ -24,3 +24,6 @@ zakuro-cpu = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+sha2 = "0.10"
