@@ -18,7 +18,7 @@ public final class ConsoleBuilderTest {
                 BuildMemory.MESSAGE.contains("Pocket Native kit on a PC"), "both off-device alternatives");
         check(BuildTiming.minutes("0004000000054000", 0) == 40, "SM3DL estimate");
         check(BuildTiming.minutes("0004000000055D00", 0) == 155, "Pokémon estimate");
-        check(BuildTiming.remaining(600_000, 120_000, 25, 100) == 360_000, "weighted ETA");
+        check(BuildTiming.remaining(600_000, 120_000, 25, 100) == 450_000, "weighted ETA (2026-12-14: blended, 1/4 pace 6 min + 3/4 estimate 8 min)");
         check(BuildTiming.remaining(600_000, 120_000, 100, 100) == 0, "completed ETA");
         check(BuildTiming.remaining(600_000, 123_000, 0, 0) == 477_000, "initial ETA");
 
