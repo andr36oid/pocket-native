@@ -335,6 +335,13 @@ public final class ConsoleBuilder extends Service {
                     job.elapsedMs = carried + SystemClock.elapsedRealtime() - started;
                     BuildQueue.checkpoint(this, job, true);
                     BuildInput.release(this, job.source);
+                    try {
+                        // kept apart from the queue, which forgets a job once Yasaburo dismisses it (2026-12-14)
+                        BuildTiming.remember(BuildTiming.historyFile(this), new BuildTiming.Done(job.sourceTitle,
+                                job.size, Math.round(job.elapsedMs / 60000.0)));
+                    } catch (IOException notKept) {
+                        Log.w("PocketNative", "Could not keep the build time", notKept);
+                    }
                 }
             }
         } catch (IOException | InterruptedException | RuntimeException failure) {

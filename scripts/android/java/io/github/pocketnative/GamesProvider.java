@@ -174,7 +174,8 @@ public final class GamesProvider extends ContentProvider {
         if (installed != null && GameLibrary.previewOwner(context, installed) == null) {
             throw new IOException("This game is already in your library");
         }
-        BuildJob job = BuildInput.read(context, extras == null ? null : extras.getString("source_uri"), title);
+        BuildJob job = BuildInput.read(context, extras == null ? null : extras.getString("source_uri"), title,
+                extras == null ? 0 : extras.getInt("measured_minutes"));
         job.overnight = extras != null && extras.getBoolean("overnight");
         job.split = extras != null && extras.getBoolean("split");
         job.availableVolume(context);
@@ -183,7 +184,8 @@ public final class GamesProvider extends ContentProvider {
     }
 
     private static void describe(Context context, String id, Bundle extras, Bundle result) {
-        int estimate = BuildTiming.minutes(context, id, extras == null ? 0 : extras.getLong("rom_size"));
+        int estimate = BuildTiming.minutes(context, id, extras == null ? 0 : extras.getLong("rom_size"),
+                extras == null ? 0 : extras.getInt("measured_minutes"));
         ConsoleBuilder.Battery battery = ConsoleBuilder.battery(context);
         boolean memory = ConsoleBuilder.hasEnoughMemory(context);
         boolean tools = ConsoleBuilder.available();

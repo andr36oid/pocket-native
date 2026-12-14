@@ -20,6 +20,11 @@ final class BuildInput {
     private BuildInput() {}
 
     static BuildJob read(Context context, String source, String title) throws IOException {
+        return read(context, source, title, 0);
+    }
+
+    /** measured: the build time Yasaburo knows for this game (its bundled list), 0 when none. */
+    static BuildJob read(Context context, String source, String title, int measured) throws IOException {
         Uri uri = Uri.parse(source == null ? "" : source);
         if (!"content".equals(uri.getScheme()) || !"org.andr36oid.yasaburo.files".equals(uri.getAuthority())) {
             throw new IOException("Choose a 3DS game in Yasaburo");
@@ -44,7 +49,7 @@ final class BuildInput {
             if (!title.equals(title(file, extension))) throw new IOException("The selected game's title ID changed");
             long bytes = file.size();
             if (bytes <= 0 || (size > 0 && size != bytes)) throw new IOException("The original game's size changed");
-            BuildJob job = BuildJob.create(uri, name, extension, bytes, title, BuildTiming.minutes(context, title, bytes));
+            BuildJob job = BuildJob.create(uri, name, extension, bytes, title, BuildTiming.minutes(context, title, bytes, measured));
             job.decrypt = ".cia".equals(extension) || (!".3dsx".equals(extension) && GameLibrary.cartridgeEncrypted(file));
             return job;
         }

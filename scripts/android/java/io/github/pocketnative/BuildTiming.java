@@ -28,12 +28,23 @@ final class BuildTiming {
      * last time; another game the estimate above times the median of how far off it was for the last 8 builds.
      */
     static int minutes(String title, long bytes, java.util.List<Done> done) {
+        return minutes(title, bytes, done, 0);
+    }
+
+    /**
+     * andr36oid 2026-12-14: with the time Yasaburo measured for this game (its bundled list), so the page and the
+     * time left tell one estimate. This console's own time for the game still comes first.
+     */
+    static int minutes(String title, long bytes, java.util.List<Done> done, int measured) {
         int formula = minutes(title, bytes);
-        if (done == null || done.isEmpty()) return formula;
-        for (int i = done.size() - 1; i >= 0; i--) {
-            Done d = done.get(i);
-            if (d.minutes > 0 && title != null && title.equalsIgnoreCase(d.title)) return (int) Math.min(600, d.minutes);
+        if (done != null) {
+            for (int i = done.size() - 1; i >= 0; i--) {
+                Done d = done.get(i);
+                if (d.minutes > 0 && title != null && title.equalsIgnoreCase(d.title)) return (int) Math.min(600, d.minutes);
+            }
         }
+        if (measured > 0) return Math.min(600, measured);
+        if (done == null || done.isEmpty()) return formula;
         java.util.List<Double> ratios = new java.util.ArrayList<>();
         for (int i = done.size() - 1; i >= 0 && ratios.size() < 8; i--) {
             Done d = done.get(i);
@@ -48,17 +59,59 @@ final class BuildTiming {
 
     /** The estimate with what this console learned from its finished builds. */
     static int minutes(android.content.Context context, String title, long bytes) {
-        java.util.List<Done> done = new java.util.ArrayList<>();
+        return minutes(context, title, bytes, 0);
+    }
+
+    static int minutes(android.content.Context context, String title, long bytes, int measured) {
+        java.util.List<Done> done = history(historyFile(context));
         try {
+            // builds finished before the history file existed
             for (BuildJob job : BuildQueue.read(context)) {
                 if ("complete".equals(job.status) && job.elapsedMs > 0) {
-                    done.add(new Done(job.sourceTitle, job.size, Math.round(job.elapsedMs / 60000.0)));
+                    done.add(0, new Done(job.sourceTitle, job.size, Math.round(job.elapsedMs / 60000.0)));
                 }
             }
         } catch (java.io.IOException | RuntimeException unreadable) {
-            // the plain estimate
+            // the history alone
         }
-        return minutes(title, bytes, done);
+        return minutes(title, bytes, done, measured);
+    }
+
+    static final int KEPT = 16;
+
+    static java.io.File historyFile(android.content.Context context) {
+        return new java.io.File(context.getFilesDir(), "build-times.tsv");
+    }
+
+    /** Finished builds, oldest first: title, bytes, minutes per line. Kept apart from the queue, which forgets. */
+    static java.util.List<Done> history(java.io.File file) {
+        java.util.List<Done> out = new java.util.ArrayList<>();
+        if (!file.isFile()) return out;
+        try {
+            for (String line : java.nio.file.Files.readAllLines(file.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+                String[] f = line.split("\t");
+                if (f.length != 3) continue;
+                try {
+                    out.add(new Done(f[0], Long.parseLong(f[1]), Long.parseLong(f[2])));
+                } catch (NumberFormatException skip) {
+                    // a damaged line
+                }
+            }
+        } catch (java.io.IOException unreadable) {
+            out.clear();
+        }
+        return out;
+    }
+
+    static synchronized void remember(java.io.File file, Done d) throws java.io.IOException {
+        java.util.List<Done> all = history(file);
+        all.add(d);
+        while (all.size() > KEPT) all.remove(0);
+        StringBuilder text = new StringBuilder();
+        for (Done x : all) text.append(x.title).append('\t').append(x.bytes).append('\t').append(x.minutes).append('\n');
+        java.io.File temp = new java.io.File(file.getPath() + ".new");
+        java.nio.file.Files.write(temp.toPath(), text.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (!temp.renameTo(file)) throw new java.io.IOException("could not keep the build time");
     }
 
     /** Time left: the learned estimate blended with the measured pace (owner pick 2026-12-14). The first parts
