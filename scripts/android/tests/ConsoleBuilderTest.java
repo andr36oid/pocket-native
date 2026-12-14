@@ -68,6 +68,39 @@ public final class ConsoleBuilderTest {
         } finally {
             Files.delete(rom);
         }
+        cancelledWorkIsDeletedCompletely();
+    }
+
+    /**
+     * andr36oid 2026-12-14, owner: "make sure the user can abort a recompile and no garbage is left behind". A
+     * cancelled build's whole work folder goes, nested folders too, and nothing outside it.
+     */
+    static void cancelledWorkIsDeletedCompletely() throws Exception {
+        Path root = Files.createTempDirectory("pn-clean");
+        Path builds = Files.createDirectories(root.resolve(".console-builds"));
+        Path job = builds.resolve("job-1");
+        for (String file : new String[] {"recomp/hand/deep/deeper/a.o", "output/sysdata/romfs/b.bin",
+                "preview/recomp/c.cpp", "source.3ds.part", "compile-slots", "prepared.txt"}) {
+            Path p = job.resolve(file);
+            Files.createDirectories(p.getParent());
+            Files.write(p, new byte[] {1});
+        }
+        Path other = Files.createDirectories(builds.resolve("job-2"));
+        Files.write(other.resolve("keep"), new byte[] {1});
+        Path games = Files.createDirectories(root.resolve("games"));
+        Files.write(games.resolve("built.so"), new byte[] {1});
+        Files.createSymbolicLink(job.resolve("output/link-to-games"), games);
+
+        check(ConsoleBuilder.deleteWork(job.toFile()), "the work folder is reported gone");
+        check(!Files.exists(job, java.nio.file.LinkOption.NOFOLLOW_LINKS), "nothing of the cancelled build is left");
+        check(Files.exists(other.resolve("keep")), "another build's work stays");
+        check(Files.exists(games.resolve("built.so")), "a link inside the work folder is removed, not followed");
+        check(Files.exists(builds), "the shared builds folder stays");
+        check(!ConsoleBuilder.deleteWork(games.toFile()) && Files.exists(games.resolve("built.so")),
+                "a folder outside .console-builds is never deleted");
+        check(!ConsoleBuilder.deleteWork(builds.toFile()) && Files.exists(other.resolve("keep")),
+                "the builds folder itself is never deleted");
+        check(ConsoleBuilder.deleteWork(builds.resolve("job-gone").toFile()), "a missing work folder is already clean");
     }
 
     private static void check(boolean passed, String label) {

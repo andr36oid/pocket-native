@@ -614,18 +614,28 @@ public final class ConsoleBuilder extends Service {
         } catch (IOException unavailable) {
             return;
         }
-        File recomp = new File(job.work, "recomp");
-        File output = new File(job.work, "output");
-        File preview = new File(job.work, "preview");
-        File previewCode = new File(preview, "recomp");
-        File previewOutput = new File(preview, "output");
-        for (File folder : Arrays.asList(new File(previewCode, "hand"), new File(previewOutput, "sysdata"),
-                previewCode, previewOutput, preview,
-                new File(recomp, "hand"), new File(output, "sysdata"), recomp, output, job.work)) {
-            File[] files = folder.listFiles(File::isFile);
-            if (files != null) for (File file : files) file.delete();
-            folder.delete();
+        // andr36oid 2026-12-14: the whole job folder, nested folders included (a cancel used to leave every file
+        // below the first level behind, and then dismiss refused because the work was still there)
+        if (deleteWork(job.work)) job.work = null;
+    }
+
+    /**
+     * Deletes a job's work folder and everything below it. Only a folder directly inside ".console-builds" is
+     * ever deleted; links are removed, never followed. True when the folder is gone (or was never there).
+     */
+    static boolean deleteWork(File work) {
+        File parent = work.getAbsoluteFile().getParentFile();
+        if (parent == null || !".console-builds".equals(parent.getName())) return false;
+        deleteTree(work);
+        return !work.exists() && !java.nio.file.Files.isSymbolicLink(work.toPath());
+    }
+
+    private static void deleteTree(File file) {
+        java.nio.file.Path path = file.toPath();
+        if (!java.nio.file.Files.isSymbolicLink(path) && file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) for (File child : children) deleteTree(child);
         }
-        if (!job.work.exists()) job.work = null;
+        file.delete();
     }
 }
