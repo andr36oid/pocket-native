@@ -200,7 +200,7 @@ final class BuildQueue {
 
     static String pauseState(String request) {
         switch (request) {
-            case "pause": return "paused";
+            case "pause": case "play": return "paused";
             case "battery": return "waiting_for_charge";
             case "overnight": return "waiting_for_overnight";
             case "thermal": return "waiting_for_cooling";
@@ -229,6 +229,8 @@ final class BuildQueue {
         BuildJob job = find(jobs, id);
         switch (method) {
             case "pause":
+                PlayPause.beforeCancel(job, ConsoleBuilder.FREEZER);
+                job.playPaused = false;
                 if (BuildQueuePolicy.terminal(job.status) || "cancel".equals(job.request)) {
                     throw new IOException("This build cannot be paused");
                 }
@@ -240,6 +242,13 @@ final class BuildQueue {
                 }
                 break;
             case "resume":
+                job.playPaused = false;
+                if (job.frozen) {
+                    PlayPause.beforeCancel(job, ConsoleBuilder.FREEZER);
+                    job.status = "building";
+                    job.message = "";
+                    break;
+                }
                 if (!"paused".equals(job.status) && !"failed".equals(job.status)) {
                     throw new IOException("This build cannot be resumed");
                 }
@@ -255,6 +264,8 @@ final class BuildQueue {
                 break;
             case "cancel":
                 if ("complete".equals(job.status)) throw new IOException("This build is already complete");
+                PlayPause.beforeCancel(job, ConsoleBuilder.FREEZER);
+                job.playPaused = false;
                 job.request = "cancel";
                 if (!ConsoleBuilder.active(job.jobId) || BuildQueuePolicy.terminal(job.status)) {
                     job.status = "cancelled";
@@ -275,6 +286,19 @@ final class BuildQueue {
         job.updatedAt = System.currentTimeMillis();
         publish(context, jobs);
         if ("dismiss".equals(method) || "cancelled".equals(job.status)) releaseUnused(context, jobs, job.source);
+    }
+
+    /** A game starts from the launcher: the builds pause while it plays (PlayPause). */
+    static synchronized void pauseForPlay(Context context, boolean freeze) throws IOException {
+        List<BuildJob> jobs = read(context);
+        BuildJob running = ConsoleBuilder.current();
+        if (PlayPause.pause(jobs, running == null ? null : running.jobId, freeze, ConsoleBuilder.FREEZER)) publish(context, jobs);
+    }
+
+    /** Back at Home: only the builds paused for play go on. */
+    static synchronized void resumeAfterPlay(Context context) throws IOException {
+        List<BuildJob> jobs = read(context);
+        if (PlayPause.resume(jobs, ConsoleBuilder.FREEZER)) publish(context, jobs);
     }
 
     private static void releaseUnused(Context context, List<BuildJob> jobs, Uri uri) {

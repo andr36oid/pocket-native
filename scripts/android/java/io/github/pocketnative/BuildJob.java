@@ -25,6 +25,8 @@ final class BuildJob {
     volatile File work;
     boolean decrypt = true;
     boolean overnight;
+    /** paused because a game is playing (PlayPause); frozen: its processes are stopped in memory */
+    boolean playPaused, frozen;
     boolean split, partial;
     int step;
     String status = "queued";
@@ -129,7 +131,7 @@ final class BuildJob {
                 .put("job_id", jobId).put("source_title", sourceTitle).put("request", request)
                 .put("work", work == null ? "" : work.getPath()).put("updated_at", updatedAt)
                 .put("decrypt", decrypt).put("overnight", overnight).put("log", log.toString())
-                .put("split", split).put("partial", partial)
+                .put("split", split).put("partial", partial).put("play_paused", playPaused).put("frozen", frozen)
                 .put("step", step).put("status", status).put("message", message).put("titleId", titleId)
                 .put("elapsed", elapsedMs).put("compileMs", compileMs).put("doneWeight", doneWeight)
                 .put("totalWeight", totalWeight).put("done", done).put("total", total)
@@ -154,6 +156,8 @@ final class BuildJob {
         job.overnight = data.optBoolean("overnight");
         job.split = data.optBoolean("split");
         job.partial = data.optBoolean("partial");
+        job.playPaused = data.optBoolean("play_paused");
+        job.frozen = data.optBoolean("frozen");
         job.appendLog(data.optString("log"));
         job.elapsedMs = data.optLong("elapsed");
         job.compileMs = data.optLong("compileMs");
@@ -208,7 +212,7 @@ final class BuildJob {
 
     String state() {
         switch (request) {
-            case "pause": case "battery": case "overnight": case "thermal": return "pausing";
+            case "pause": case "play": case "battery": case "overnight": case "thermal": return "pausing";
             case "cancel": return "cancelling";
             default: return status;
         }

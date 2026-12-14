@@ -50,6 +50,40 @@ public final class ConsoleBuilder extends Service {
 
     static boolean running() { return active != null; }
 
+    static BuildJob current() { return active; }
+
+    /** Freezes the build where it is (owner ruling 2026-12-14, 2 GB consoles): every process under this
+     *  app's own, which are the build's only, stopped parent first so none starts another. */
+    static final PlayPause.Freezer FREEZER = new PlayPause.Freezer() {
+        @Override public boolean freeze(String jobId) {
+            if (!active(jobId)) return false;
+            List<Integer> tree = buildProcesses();
+            for (int pid : tree) android.os.Process.sendSignal(pid, 19);
+            return !tree.isEmpty();
+        }
+        @Override public void thaw(String jobId) {
+            for (int pid : buildProcesses()) android.os.Process.sendSignal(pid, 18);
+        }
+    };
+
+    private static List<Integer> buildProcesses() {
+        java.util.Map<Integer, Integer> parents = new java.util.HashMap<>();
+        File[] all = new File("/proc").listFiles();
+        if (all != null) for (File dir : all) {
+            String name = dir.getName();
+            if (name.isEmpty() || !Character.isDigit(name.charAt(0))) continue;
+            try {
+                String stat = new String(Files.readAllBytes(new File(dir, "stat").toPath()), StandardCharsets.UTF_8);
+                parents.put(Integer.parseInt(name), PlayPause.parentOf(stat));
+            } catch (IOException | NumberFormatException | SecurityException gone) {
+                // the process ended while we looked
+            }
+        }
+        List<Integer> tree = PlayPause.tree(parents, android.os.Process.myPid());
+        tree.remove(0);
+        return tree;
+    }
+
     static boolean active(String jobId) {
         BuildJob job = active;
         return job != null && jobId.equals(job.jobId);
@@ -364,9 +398,10 @@ public final class ConsoleBuilder extends Service {
             try {
                 String request = BuildQueue.request(this, job.jobId);
                 switch (request) {
-                    case "pause": case "battery": case "overnight": case "thermal":
+                    case "pause": case "play": case "battery": case "overnight": case "thermal":
                         job.status = BuildQueue.pauseState(request);
-                        job.message = BuildQueue.pauseMessage(job.status);
+                        job.message = "play".equals(request) ? PlayPause.MESSAGE : BuildQueue.pauseMessage(job.status);
+                        if ("play".equals(request)) job.playPaused = true;
                         break;
                     case "cancel":
                         job.status = "cancelled";

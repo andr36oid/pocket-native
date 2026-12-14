@@ -102,6 +102,17 @@ public final class GamesProvider extends ContentProvider {
                     BuildQueue.control(context, method, arg);
                     ConsoleBuilder.kick(context);
                     break;
+                case "pause_for_play": {
+                    android.app.ActivityManager.MemoryInfo memory = new android.app.ActivityManager.MemoryInfo();
+                    context.getSystemService(android.app.ActivityManager.class).getMemoryInfo(memory);
+                    BuildQueue.pauseForPlay(context, PlayPause.freezes(memory.totalMem));
+                    ConsoleBuilder.kick(context);
+                    break;
+                }
+                case "resume_after_play":
+                    BuildQueue.resumeAfterPlay(context);
+                    ConsoleBuilder.kick(context);
+                    break;
                 case "refresh":
                     CardImportService.request(context);
                     ConsoleBuilder.kick(context);
