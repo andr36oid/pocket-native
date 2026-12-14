@@ -61,11 +61,20 @@ final class BuildTiming {
         return minutes(title, bytes, done);
     }
 
+    /** Time left: the learned estimate blended with the measured pace (owner pick 2026-12-14). The first parts
+     *  are cheap, so the pace alone said "1 min left" at 11 % of a 14 minute build. The pace counts for as much
+     *  as the build is done, and takes over fully between half the estimate and its end. */
     static long remaining(long estimate, long elapsed, long work, long total) {
-        if (total <= 0 || work <= total / 20) {
-            return Math.max(60_000, estimate - elapsed);
-        }
-        long bounded = Math.min(work, total);
-        return Math.max(0, Math.round(elapsed * ((total - bounded) / (double) bounded)));
+        if (total <= 0) return Math.max(60_000, estimate - elapsed);
+        long bounded = Math.max(0, Math.min(work, total));
+        if (bounded >= total) return 0;
+        long planned = Math.max(60_000, estimate - elapsed);
+        if (bounded == 0) return planned;
+        double paced = elapsed * ((total - bounded) / (double) bounded);
+        double done = bounded / (double) total;
+        // once half the estimate has passed the pace takes over step by step, fully when the estimate runs out
+        double late = estimate > 0 ? Math.max(0, Math.min(1.0, 2 * elapsed / (double) estimate - 1)) : 1.0;
+        double weight = done + (1 - done) * late;
+        return Math.max(0, Math.round(weight * paced + (1 - weight) * planned));
     }
 }

@@ -33,6 +33,17 @@ public final class BuildTimingTest {
         check("the median ratio, one odd build does not throw it", median, BuildTiming.minutes("0004000000ABCD00", 640 * mb, mixed));
         List<BuildTiming.Done> zero = new ArrayList<>(Arrays.asList(new BuildTiming.Done("0004000000222200", 50 * mb, 0)));
         check("a build without a time is skipped", formula, BuildTiming.minutes("0004000000ABCD00", 640 * mb, zero));
+        // Owner pick 2026-12-14 "blend with the estimate": Regular Show said 1 min left at 11 % and took 13 more.
+        long min = 60_000L;
+        long early = BuildTiming.remaining(25 * min, 8_000, 11, 100);
+        check("early in a build the learned estimate leads", 1, early >= 15 * min && early <= 25 * min ? 1 : 0);
+        long late = BuildTiming.remaining(25 * min, 20 * min, 90, 100);
+        check("late in a build the measured pace leads", 1, late >= 2 * min && late <= 3 * min + 30_000 ? 1 : 0);
+        long over = BuildTiming.remaining(25 * min, 30 * min, 20, 100);
+        check("past the estimate the measured pace leads", 1, over >= 100 * min ? 1 : 0);
+        check("done means nothing left", 0, (int) BuildTiming.remaining(25 * min, 20 * min, 100, 100));
+        long a = BuildTiming.remaining(25 * min, 4 * min, 4, 100), b = BuildTiming.remaining(25 * min, 4 * min + 1000, 6, 100);
+        check("no jump when the first parts finish", 1, Math.abs(a - b) < 3 * min ? 1 : 0);
         if (failed > 0) { System.out.println(failed + " FAILED"); System.exit(1); }
         System.out.println("ALL PASSED (BuildTiming)");
     }
